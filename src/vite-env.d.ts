@@ -10,6 +10,16 @@ interface Window {
     importMaterial(): Promise<ApiResult>
     selectMaterialFiles(): Promise<MaterialFileSelectionResult>
     getPathForFile(file: File): string
+    listVideoProjects(): Promise<VideoResult>
+    createVideoProject(): Promise<VideoResult>
+    getVideoProject(id: string): Promise<VideoResult>
+    selectVideoFiles(id: string): Promise<VideoResult>
+    selectVideoMusic(id: string): Promise<VideoResult>
+    saveVideoProject(id: string, changes: Partial<VideoProject>): Promise<VideoResult>
+    generateVideo(id: string): Promise<VideoResult>
+    renderVideo(id: string, overlays: Array<{ shotId: string; dataUrl: string }>): Promise<VideoResult>
+    exportVideo(id: string): Promise<VideoResult>
+    onVideoProgress(callback: (payload: VideoProgress) => void): () => void
     extractMaterial(filePaths: string[]): Promise<ApiResult>
     exportMaterial(): Promise<ApiResult>
     getProject(): Promise<ApiResult>
@@ -64,6 +74,11 @@ interface Window {
 }
 
 type AssetKind = 'keywords' | 'references' | 'rules'
+type VideoSource = { id: string; path: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; enabled: boolean; mustInclude?: boolean; summary: string; thumb: string; frames: Array<{ at: number; file: string }> }
+type VideoShot = { id: string; sourceId: string; start: number; end: number; cropX?: number; cropY?: number; caption: string; role: string; reason: string; locked: boolean }
+type VideoProject = { id: string; name: string; brief: string; aspect: '16:9' | '9:16'; audioMode?: 'mute' | 'keep'; musicPath?: string; musicVolume?: number; sources: VideoSource[]; shots: VideoShot[]; durationReason?: string; status: string; updatedAt: string; previewVersion: number; version: number }
+type VideoResult = { ok: boolean; error?: string; project?: VideoProject; projects?: Array<{ id: string; name: string; updatedAt: string; duration: number }>; errors?: string[]; savedPath?: string }
+type VideoProgress = { phase: string; current: number; total: number; label: string }
 type BatchAssetKind = AssetKind
 type ApiResult = { ok: boolean; data?: ProjectData; error?: string; folder?: string; initialized?: boolean; imported?: number; exported?: number; skipped?: number; failed?: number; savedPath?: string; imageUrl?: string; duplicateId?: string; archivedId?: string; taskId?: string; pageId?: string }
 type MaterialUploadFile = { name: string; path: string; size: number }

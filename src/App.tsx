@@ -1,7 +1,7 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive, BookOpenText, Brain, Check, CheckCircle2, ChevronDown, ChevronRight,
-  Circle, ClipboardPaste, Download, Eye, EyeOff, FileText, FolderOpen, Image as ImageIcon, ImagePlus, KeyRound, LayoutTemplate, LoaderCircle,
+  Circle, ClipboardPaste, Download, Eye, EyeOff, FileText, Film, FolderOpen, Image as ImageIcon, ImagePlus, KeyRound, LayoutTemplate, LoaderCircle,
   PackageOpen, PenLine, Plus, RefreshCw, Save, Scale, Settings, SlidersHorizontal,
   Sparkles, Trash2, Upload, WandSparkles, X,
 } from 'lucide-react'
@@ -9,8 +9,9 @@ import {
   defaultRealPosterLayout, REAL_POSTER_LAYOUTS, realPosterLayoutRects,
   renderRealPosterBasePage, renderRealPosterPage, renderRealPosterPreview,
 } from './real-poster-renderer'
+import VideoPage from './VideoPage'
 
-type Page = 'generate' | 'library' | 'assets' | 'settings'
+type Page = 'generate' | 'library' | 'assets' | 'video' | 'settings'
 type Modal = 'project-init' | AssetKind | null
 type AssetLibraryTab = AssetKind | 'imageReferences' | 'realPhotos'
 
@@ -638,6 +639,7 @@ function App() {
           <NavButton active={page === 'generate'} icon={<WandSparkles size={19} />} label="文案生成" hint="流程与生成记录" onClick={() => setPage('generate')} />
           <NavButton active={page === 'library'} icon={<Archive size={19} />} label="终稿内容库" hint="已确认的文案与图片" onClick={() => setPage('library')} />
           <NavButton active={page === 'assets'} icon={<PackageOpen size={19} />} label="素材管理" hint="项目内容资产" onClick={() => setPage('assets')} />
+          <NavButton active={page === 'video'} icon={<Film size={19} />} label="宣传视频" hint="自动粗剪与编辑" onClick={() => setPage('video')} />
           <NavButton active={page === 'settings'} icon={<Settings size={19} />} label="设置" hint="模型与连接" onClick={() => setPage('settings')} />
         </nav>
         <div className="sidebar-project">
@@ -695,6 +697,7 @@ function App() {
         {page === 'assets' && <AssetsPage project={project} chooseFolder={chooseFolder} importMaterial={importMaterial} materialFiles={materialFiles} selectMaterialFiles={() => setMaterialUploadOpen(true)} addDroppedMaterialFiles={addDroppedMaterialFiles} removeMaterialFile={removeMaterialFile} clearMaterialFiles={() => setMaterialFiles([])} extractMaterial={extractMaterial} exportMaterial={exportMaterial} downloadAssetTemplate={downloadAssetTemplate} importAssetBatch={importAssetBatch} exportAsset={exportAsset} busy={busy} referenceProgress={referenceProgress} realPhotoProgress={realPhotoProgress} tab={assetTab} setTab={setAssetTab} openAsset={openAsset} deleteAsset={deleteAsset} toggleAsset={(kind, id, enabled) => run('toggle-asset', () => window.workshop.toggleAsset(kind, id, enabled))} uploadImageReferences={uploadImageReferences} importImageReferencePackage={importImageReferencePackage} exportImageReferencePackage={exportImageReferencePackage} retagImageReference={retagImageReference} setImageReferenceRole={setImageReferenceRole} toggleImageReference={toggleImageReference} deleteImageReference={deleteImageReference} uploadRealPhotos={uploadRealPhotos} importRealPhotoPackage={importRealPhotoPackage} exportRealPhotoPackage={exportRealPhotoPackage} retagRealPhoto={retagRealPhoto} toggleRealPhoto={toggleRealPhoto} deleteRealPhoto={deleteRealPhoto} goGenerate={() => { setPage('generate'); setFlowStep(project?.facts ? 3 : 2) }} />}
         {page === 'assets' && busy === 'material-ai' && <OcrStreamPreview content={stream.operation === 'material-ai' ? stream.content : ''} fileCount={materialFiles.length} />}
         {page === 'settings' && <SettingsPage settings={settings} setSettings={setSettings} save={saveSettings} busy={busy} />}
+        {page === 'video' && <VideoPage />}
       </main>
 
       <Overlays {...{ modal, setModal, pendingFolder, initialize, busy, error, setError, assetTab: assetTab === 'imageReferences' || assetTab === 'realPhotos' ? 'keywords' : assetTab, form, setForm, saveAsset }} />

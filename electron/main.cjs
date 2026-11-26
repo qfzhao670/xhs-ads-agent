@@ -1,8 +1,10 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage } = require('electron')
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol } = require('electron')
+const { Readable } = require('node:stream')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { registerVideoHandlers } = require('./video-workflow.cjs')
 const {
   assetMarkdownTables,
   createAssetExportXlsx,
@@ -2465,7 +2467,29 @@ ipcMain.handle('image:export-set', async (_event, taskId) => {
   } catch (error) { return { ok: false, error: error.message } }
 })
 
+protocol.registerSchemesAsPrivileged([{ scheme: 'xhs-video', privileges: { standard: true, secure: true, stream: true } }])
 app.whenReady().then(() => {
+  const videoRoot = path.join(app.getPath('userData'), 'video-workspace')
+  protocol.handle('xhs-video', (request) => {
+    const url = new URL(request.url)
+    const parts = url.pathname.split('/').filter(Boolean)
+    if (url.hostname !== 'preview' || parts.length !== 2 || !/^[a-f0-9-]{36}$/.test(parts[0]) || parts[1] !== 'preview.mp4') return new Response('Not found', { status: 404 })
+    const file = path.join(videoRoot, parts[0], 'preview.mp4')
+    let size
+    try { size = fs.statSync(file).size } catch { return new Response('Not found', { status: 404 }) }
+    const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '')
+    let start = 0
+    let end = size - 1
+    if (range) {
+      if (range[1]) start = Number(range[1])
+      if (range[2]) end = Math.min(Number(range[2]), size - 1)
+      if (!range[1] && range[2]) start = Math.max(0, size - Number(range[2]))
+      if (start > end || start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } })
+    }
+    const stream = Readable.toWeb(fs.createReadStream(file, { start, end }))
+    return new Response(stream, { status: range ? 206 : 200, headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) } })
+  })
+  registerVideoHandlers({ app, ipcMain, dialog, getSettings: async () => (await userConfig()).value })
   if (process.platform === 'darwin') app.dock.setIcon(applicationIconPath())
   createWindow()
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
