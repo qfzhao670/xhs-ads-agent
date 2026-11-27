@@ -90,6 +90,12 @@ function sanitizeShots(shots, sources) {
   })
 }
 
+function inferAspect(sources) {
+  const portraitSeconds = sources.reduce((total, source) => total + (source.height > source.width ? source.duration : 0), 0)
+  const landscapeSeconds = sources.reduce((total, source) => total + (source.width >= source.height ? source.duration : 0), 0)
+  return portraitSeconds > landscapeSeconds ? '9:16' : '16:9'
+}
+
 function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
   const root = path.join(app.getPath('userData'), 'video-workspace')
   const projectPath = (projectId) => path.join(root, projectId, 'project.json')
@@ -120,7 +126,7 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
     return { projects: projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }
   }))
   ipcMain.handle('video:create', () => withErrors(async () => {
-    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'mute', musicPath: '', musicVolume: 0.25, sources: [], shots: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
+    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'keep', musicPath: '', musicVolume: 0.25, sources: [], shots: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
     await fs.mkdir(projectFolder(project.id), { recursive: true })
     await save(project)
     return { project }
@@ -144,6 +150,7 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
         existing.add(file)
       } catch (error) { errors.push(`${path.basename(file)}：${error.message}`) }
     }
+    if (!project.shots.length && project.sources.length) project.aspect = inferAspect(project.sources)
     await save(project)
     progress(event, 'selected', project.sources.length, project.sources.length, '素材已导入')
     return { project, errors }
@@ -179,7 +186,6 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
     const project = await load(projectId)
     const sources = project.sources.filter((source) => source.enabled && source.duration > 0)
     if (!sources.length) throw new Error('请先选择可用的视频素材')
-    if (!project.brief.trim()) throw new Error('请先填写这条视频要表达的主题')
     if (active.has(projectId)) throw new Error('这个视频工程正在处理')
     active.set(projectId, true)
     try {
@@ -190,15 +196,13 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
         if (!source.summary) {
           const folder = path.join(projectFolder(projectId), 'frames', source.id)
           await fs.mkdir(folder, { recursive: true })
-          const frameCount = Math.max(1, Math.ceil(source.duration / 2))
-          source.frames = []
-          for (let frameIndex = 0; frameIndex < frameCount; frameIndex++) {
-            const at = Math.min(frameIndex * 2, Math.max(0, source.duration - 0.05))
-            const file = path.join(folder, `${String(frameIndex).padStart(4, '0')}.jpg`)
-            await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(at), '-i', source.path, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '5', '-y', file])
-            source.frames.push({ at, file })
-            progress(event, 'extracting', frameIndex + 1, frameCount, `正在抽帧 ${source.name}`)
-          }
+          const batchId = id()
+          progress(event, 'extracting', 0, 1, `正在抽帧 ${source.name}`)
+          await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', source.path, '-vf', 'fps=1/2:start_time=0:round=up,scale=640:-2', '-q:v', '5', '-start_number', '0', '-y', path.join(folder, `${batchId}-%04d.jpg`)])
+          const frameFiles = (await fs.readdir(folder)).filter((file) => file.startsWith(`${batchId}-`) && file.endsWith('.jpg')).sort()
+          if (!frameFiles.length) throw new Error(`${source.name} 没有可分析的画面`)
+          source.frames = frameFiles.map((file, frameIndex) => ({ at: Math.min(frameIndex * 2, Math.max(0, source.duration - 0.05)), file: path.join(folder, file) }))
+          progress(event, 'extracting', 1, 1, `已抽帧 ${source.name}`)
           source.thumb = `data:image/jpeg;base64,${(await fs.readFile(source.frames[0].file)).toString('base64')}`
           const descriptions = []
           for (let offset = 0; offset < source.frames.length; offset += 8) {
@@ -215,7 +219,7 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
       }
       progress(event, 'planning', 0, 1, '正在规划分镜与建议时长')
       const lockedShots = project.shots.filter((shot) => shot.locked)
-      const planning = await askModel(settings, `用户目标：${project.brief}\n画幅：${project.aspect}\n素材：${JSON.stringify(sources.map((source) => ({ id: source.id, name: source.name, duration: source.duration, mustInclude: source.mustInclude, summary: source.summary })))}\n已锁定镜头：${JSON.stringify(lockedShots)}\n请从素材中选有代表性的自然片段，规划精炼宣传视频。时长由有效内容决定，不设固定秒数，不重复凑时长，不强制用完素材。尽量使用 mustInclude 素材，避免重复已锁定区间。返回 JSON：{"reason":"为什么建议这个时长","shots":[{"sourceId":"素材id","start":0,"end":3.5,"role":"镜头叙事作用","reason":"选择原因","caption":"可选短字幕"}]}。每个片段必须在对应素材时长内。`, false)
+      const planning = await askModel(settings, `你要在用户没有填写任何制作要求的情况下，依据素材内容自动完成宣传视频粗剪。先识别这些素材共同能表达的主题，再选出信息清晰、画面质量较好的自然片段，安排一个容易理解的开头、主体和结尾；素材不足时可以更短，不要为凑时长重复画面。只依据可见内容，不推断品牌、人物身份、活动性质或宣传承诺。画幅：${project.aspect}。素材：${JSON.stringify(sources.map((source) => ({ id: source.id, name: source.name, duration: source.duration, mustInclude: source.mustInclude, summary: source.summary })))}。已锁定镜头：${JSON.stringify(lockedShots)}。时长由有效内容决定，不设固定秒数，不强制用完素材。尽量使用 mustInclude 素材，避免重复已锁定区间。只返回 JSON：{"reason":"简短说明自动选择的主题与建议时长","shots":[{"sourceId":"素材id","start":0,"end":3.5,"role":"不超过12个汉字的镜头名称","reason":"选择原因","caption":"可选短字幕；没有确切依据时留空"}]}。每个片段必须在对应素材时长内。`, false)
       if (!Array.isArray(planning.shots) || !planning.shots.length) throw new Error('模型未给出可用分镜，请修改目标后重试')
       const generated = sanitizeShots(planning.shots, sources).filter((shot) => !lockedShots.some((locked) => locked.sourceId === shot.sourceId && Math.min(locked.end, shot.end) - Math.max(locked.start, shot.start) > 0.5))
       for (const locked of lockedShots) generated.splice(Math.min(project.shots.indexOf(locked), generated.length), 0, locked)
@@ -295,4 +299,4 @@ async function render(project, event, progress, overlays = []) {
   return project
 }
 
-module.exports = { registerVideoHandlers, sanitizeShots }
+module.exports = { registerVideoHandlers, sanitizeShots, inferAspect }

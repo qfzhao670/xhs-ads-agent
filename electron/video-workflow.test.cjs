@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { sanitizeShots } = require('./video-workflow.cjs')
+const { sanitizeShots, inferAspect } = require('./video-workflow.cjs')
 
 const sources = [
   { id: 'A', name: 'A.mp4', duration: 3.2 },
@@ -21,4 +21,9 @@ test('video shots cannot reference absent footage or extend beyond its end', () 
   assert.throws(() => sanitizeShots([{ sourceId: 'missing', start: 0, end: 2 }], sources), /不存在/)
   const [shot] = sanitizeShots([{ sourceId: 'A', start: 1, end: 99 }], sources)
   assert.equal(shot.end, 3.2)
+})
+
+test('automatic aspect follows the footage with more usable time', () => {
+  assert.equal(inferAspect([{ width: 1080, height: 1920, duration: 20 }, { width: 1920, height: 1080, duration: 8 }]), '9:16')
+  assert.equal(inferAspect([{ width: 1920, height: 1080, duration: 20 }, { width: 1080, height: 1920, duration: 8 }]), '16:9')
 })
