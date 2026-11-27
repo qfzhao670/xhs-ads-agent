@@ -1,187 +1,146 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Clapperboard, Download, Film, FolderOpen, LoaderCircle, Music2, Plus, RefreshCw, Save, Scissors, Trash2, WandSparkles, X } from 'lucide-react'
+import { ArrowLeft, Check, Clapperboard, Download, Film, FolderOpen, LoaderCircle, Music2, Plus, RefreshCw, Save, Scissors, Trash2, Type, Volume2, VolumeX, WandSparkles, X } from 'lucide-react'
+import VideoProcessing from './VideoProcessing'
 import './video-page.css'
 
-const clockTime = (value: number) => `${Math.floor(value / 60).toString().padStart(2, '0')}:${Math.floor(value % 60).toString().padStart(2, '0')}`
-const shotDuration = (shot: VideoShot) => Math.max(0, shot.end - shot.start)
+const fmt = (n: number) => `${String(Math.floor(Math.max(0, n) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, n) % 60)).padStart(2, '0')}`
+const length = (shot: VideoShot) => Math.max(0, shot.end - shot.start)
+const newId = () => crypto.randomUUID()
 
-function captionOverlays(project: VideoProject) {
+type Selection = { lane: 'visual' | 'video' | 'source' | 'audio'; id: string } | null
+
+function CacheDialog({ detail, loading, onClose, onMore, onUse, onDelete }: { detail: { material: VideoMaterial; frames: VideoCachedFrame[]; nextOffset: number }; loading: boolean; onClose: () => void; onMore: () => void; onUse: () => void; onDelete: () => void }) {
+  const { material, frames, nextOffset } = detail
+  return <div className="video-cache-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><section className="video-cache-dialog" role="dialog" aria-modal="true" aria-label={`${material.name} 分析缓存`}><header><div><small>素材缓存 / 分析记录</small><h2>{material.name}</h2><p>{fmt(material.duration)} · {material.width} × {material.height} · {material.frameCount} 帧 · 每 2 秒抽帧</p></div><button className="video-icon-button" onClick={onClose} aria-label="关闭缓存详情"><X size={18} /></button></header><div className="video-cache-body"><div className="video-cache-summary"><div className="video-cache-cover">{material.thumb ? <img src={material.thumb} alt="视频封面" /> : <Film size={42} />}</div><div><small>AI ANALYSIS</small><h3>素材理解</h3>{material.summary ? <div className="video-cache-summary-lines">{material.summary.split('\n').filter(Boolean).map((line, index) => <p key={index}>{line}</p>)}</div> : <p>这段视频尚未完成分析。复用后会继续识别画面。</p>}</div></div><div className="video-cache-frame-head"><div><small>FRAME INDEX</small><h3>逐帧记录</h3></div><span>{frames.length} / {material.frameCount}</span></div><div className="video-cache-frames">{frames.length ? frames.map((frame, index) => <article key={`${frame.at}-${index}`}><div>{frame.thumbnail ? <img src={frame.thumbnail} alt={`${fmt(frame.at)} 画面`} /> : <Film size={24} />}<span>{fmt(frame.at)}</span></div><section><strong>{frame.insight?.scene || '暂无逐帧说明'}</strong>{frame.insight?.action && <p>{frame.insight.action}</p>}{frame.insight?.quality && <small>画质：{frame.insight.quality}</small>}{frame.insight?.recommendation && <small>建议：{frame.insight.recommendation}</small>}{frame.insight?.scope === 'segment' && <em>分段识别结果</em>}</section></article>) : <div className="video-cache-no-frames">暂无逐帧画面记录</div>}</div>{nextOffset < material.frameCount && <button className="video-button video-cache-more" onClick={onMore} disabled={loading}>{loading ? '读取中…' : '加载更多画面'}</button>}</div><footer><button className="video-button danger" onClick={onDelete}><Trash2 size={15} />删除缓存</button><div><button className="video-button" onClick={onClose}>关闭</button><button className="video-button primary" onClick={onUse}><Plus size={15} />复用此素材</button></div></footer></section></div>
+}
+
+function overlayImages(project: VideoProject) {
   const width = project.aspect === '9:16' ? 720 : 1280
   const height = project.aspect === '9:16' ? 1280 : 720
-  return project.shots.filter((shot) => shot.caption.trim()).map((shot) => {
+  return project.visualOverlays.filter((item) => item.text.trim()).map((item) => {
     const canvas = document.createElement('canvas')
     canvas.width = width; canvas.height = height
-    const context = canvas.getContext('2d')!
+    const ctx = canvas.getContext('2d')!
     const fontSize = project.aspect === '9:16' ? 43 : 39
-    context.font = `600 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`
-    const lines: string[] = []
-    let line = ''
-    for (const character of [...shot.caption.trim()]) {
-      if (context.measureText(line + character).width > width - 120 && line) { lines.push(line); line = character }
-      else line += character
+    ctx.font = `600 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`
+    const lines: string[] = []; let line = ''
+    for (const char of [...item.text.trim()]) {
+      if (line && ctx.measureText(line + char).width > width - 120) { lines.push(line); line = char }
+      else line += char
     }
     if (line) lines.push(line)
     const shown = lines.slice(0, 3)
     const lineHeight = fontSize * 1.45
     const boxHeight = shown.length * lineHeight + 26
     const top = height - (project.aspect === '9:16' ? 205 : 66) - boxHeight
-    context.fillStyle = 'rgba(12, 21, 35, .72)'
-    context.beginPath(); context.roundRect(38, top, width - 76, boxHeight, 12); context.fill()
-    context.textAlign = 'center'; context.textBaseline = 'middle'; context.fillStyle = '#fff'
-    shown.forEach((text, index) => context.fillText(text, width / 2, top + 23 + lineHeight * (index + .5)))
-    return { shotId: shot.id, dataUrl: canvas.toDataURL('image/png') }
+    ctx.fillStyle = 'rgba(12, 21, 35, .72)'; ctx.beginPath(); ctx.roundRect(38, top, width - 76, boxHeight, 12); ctx.fill()
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'
+    shown.forEach((text, index) => ctx.fillText(text, width / 2, top + 23 + lineHeight * (index + .5)))
+    return { id: item.id, dataUrl: canvas.toDataURL('image/png') }
   })
 }
 
-export default function VideoPage() {
+export default function VideoPage({ projectRoot, projectName, chooseFolder }: { projectRoot: string; projectName: string; chooseFolder: () => void }) {
   const [projects, setProjects] = useState<NonNullable<VideoResult['projects']>>([])
+  const [materials, setMaterials] = useState<VideoMaterial[]>([])
   const [project, setProject] = useState<VideoProject | null>(null)
   const [busy, setBusy] = useState('')
-  const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
   const [progress, setProgress] = useState<VideoProgress | null>(null)
-  const [selectedShot, setSelectedShot] = useState('')
+  const [history, setHistory] = useState<VideoProgress[]>([])
+  const [cacheDetail, setCacheDetail] = useState<{ material: VideoMaterial; frames: VideoCachedFrame[]; nextOffset: number } | null>(null)
+  const [cacheLoading, setCacheLoading] = useState(false)
+  const [selection, setSelection] = useState<Selection>(null)
   const [dirty, setDirty] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [playhead, setPlayhead] = useState(0)
+  const [zoom, setZoom] = useState(24)
   const player = useRef<HTMLVideoElement>(null)
+  const timelineScroll = useRef<HTMLDivElement>(null)
 
+  function refresh() {
+    void window.workshop.listVideoProjects().then((r) => { if (r.ok) setProjects(r.projects || []) })
+    void window.workshop.listVideoMaterials().then((r) => { if (r.ok) setMaterials(r.materials || []) })
+  }
   useEffect(() => {
-    let alive = true
-    void window.workshop.listVideoProjects().then((result) => { if (alive && result.ok) setProjects(result.projects || []) })
-    const dispose = window.workshop.onVideoProgress((payload) => { if (alive) setProgress(payload) })
-    return () => { alive = false; dispose() }
-  }, [])
+    if (!projectRoot) return
+    refresh()
+    const dispose = window.workshop.onVideoProgress((event) => { setProgress(event); setHistory((old) => [...old, event].slice(-180)) })
+    return dispose
+  }, [projectRoot])
 
-  const total = useMemo(() => project?.shots.reduce((sum, shot) => sum + shotDuration(shot), 0) || 0, [project?.shots])
-  const current = project?.shots.find((shot) => shot.id === selectedShot)
-  const currentSource = project?.sources.find((source) => source.id === current?.sourceId)
-  const hasPreview = Boolean(project && project.previewVersion > 0)
-  const previewReady = Boolean(project && hasPreview && project.previewVersion === project.version && project.status === 'ready' && !dirty)
+  const duration = useMemo(() => project?.shots.reduce((sum, shot) => sum + length(shot), 0) || 0, [project?.shots])
+  const previewReady = Boolean(project && project.previewVersion > 0 && project.previewVersion === project.version && project.status === 'ready' && !dirty)
+  const selectedShot = project?.shots.find((shot) => shot.id === selection?.id)
+  const selectedVisual = project?.visualOverlays.find((item) => item.id === selection?.id)
+  const selectedAudio = project?.audioClips.find((item) => item.id === selection?.id)
+  const selectedSource = project?.sources.find((item) => item.id === selectedShot?.sourceId)
+  const scale = zoom
+  const timelineWidth = Math.max(820, Math.ceil(duration * scale) + 100)
 
-  function update(next: Partial<VideoProject>) {
-    setProject((existing) => existing ? { ...existing, ...next } : existing)
-    setDirty(true)
-  }
-  function updateShot(id: string, changes: Partial<VideoShot>) {
-    if (project) update({ shots: project.shots.map((shot) => shot.id === id ? { ...shot, ...changes } : shot) })
-  }
-  function reorder(index: number, direction: number) {
-    if (!project || index + direction < 0 || index + direction >= project.shots.length) return
-    const shots = [...project.shots]
-    ;[shots[index], shots[index + direction]] = [shots[index + direction], shots[index]]
-    update({ shots })
-  }
-  function refreshList() {
-    void window.workshop.listVideoProjects().then((result) => { if (result.ok) setProjects(result.projects || []) })
-  }
-  function accept(result: VideoResult) {
-    if (!result.project) return
-    setProject(result.project)
-    setDirty(false)
-    setSelectedShot((id) => result.project!.shots.some((shot) => shot.id === id) ? id : '')
-  }
-  async function act(label: string, action: () => Promise<VideoResult>, onSuccess: (result: VideoResult) => void) {
-    setBusy(label); setError(''); setMessage(''); setProgress(null)
-    try {
-      const result = await action()
-      if (!result.ok) throw new Error(result.error || '操作失败')
-      onSuccess(result)
-      if (result.errors?.length) setMessage(result.errors.join('；'))
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '操作失败') }
-    finally { setBusy(''); setProgress(null) }
+  function update(changes: Partial<VideoProject>) { setProject((old) => old ? { ...old, ...changes } : old); setDirty(true) }
+  function updateShot(id: string, changes: Partial<VideoShot>) { if (project) update({ shots: project.shots.map((s) => s.id === id ? { ...s, ...changes } : s) }) }
+  function updateVisual(id: string, changes: Partial<VideoVisualOverlay>) { if (project) update({ visualOverlays: project.visualOverlays.map((s) => s.id === id ? { ...s, ...changes } : s) }) }
+  function updateAudio(id: string, changes: Partial<VideoAudioClip>) { if (project) update({ audioClips: project.audioClips.map((s) => s.id === id ? { ...s, ...changes } : s) }) }
+  function accept(result: VideoResult) { if (result.project) { setProject(result.project); setDirty(false); setSelection(null) } }
+  async function act(label: string, job: () => Promise<VideoResult>, done?: (result: VideoResult) => void) {
+    setBusy(label); setError(''); setMessage(''); setProgress(null); setHistory([])
+    try { const result = await job(); if (!result.ok) throw new Error(result.error || '操作失败'); accept(result); done?.(result); if (result.errors?.length) setMessage(result.errors.join('；')) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : '操作失败') }
+    finally { setBusy(''); setProgress(null); refresh() }
   }
   async function persist() {
-    if (!project) throw new Error('请先选择视频素材')
-    const result = await window.workshop.saveVideoProject(project.id, {
-      name: project.name, aspect: project.aspect, audioMode: project.audioMode,
-      musicPath: project.musicPath, musicVolume: project.musicVolume, shots: project.shots,
-    })
+    if (!project) throw new Error('没有打开的视频工程')
+    const result = await window.workshop.saveVideoProject(project.id, { name: project.name, aspect: project.aspect, audioMode: project.audioMode, shots: project.shots, visualOverlays: project.visualOverlays, audioClips: project.audioClips })
     if (!result.ok || !result.project) throw new Error(result.error || '保存失败')
     setProject(result.project); setDirty(false)
     return result.project
   }
-  async function autoCut(id: string, errors: string[] = []): Promise<VideoResult> {
+  async function autoCut(id: string) {
     const planned = await window.workshop.generateVideo(id)
     if (!planned.ok || !planned.project) return planned
-    const rendered = await window.workshop.renderVideo(id, captionOverlays(planned.project))
-    return { ...rendered, errors }
+    setProject(planned.project)
+    return window.workshop.renderVideo(id, overlayImages(planned.project))
   }
-  function create() {
-    void act('import', async () => {
-      const created = await window.workshop.createVideoProject()
-      if (!created.ok || !created.project) return created
-      setProject(created.project)
-      const selected = await window.workshop.selectVideoFiles(created.project.id)
-      if (!selected.ok || !selected.project || !selected.project.sources.length) return selected
-      setProject(selected.project)
-      return autoCut(created.project.id, selected.errors)
-    }, (result) => { accept(result); setSelectedShot(''); refreshList(); if (result.project?.shots.length) setMessage('自动剪辑完成，可以直接预览或导出。') })
-  }
-  function open(id: string) {
-    void act('open', () => window.workshop.getVideoProject(id), (result) => { accept(result); setSelectedShot('') })
-  }
-  function addFiles() {
-    if (!project) return
-    void act('import', async () => {
-      if (dirty) await persist()
-      const count = project.sources.length
-      const selected = await window.workshop.selectVideoFiles(project.id)
-      if (!selected.ok || !selected.project || selected.project.sources.length === count) return selected
-      setProject(selected.project)
-      return autoCut(project.id, selected.errors)
-    }, (result) => { accept(result); setSelectedShot(''); refreshList(); if (result.project?.shots.length) setMessage(project.shots.length ? '已根据新增素材重新剪辑。' : '自动剪辑完成，可以直接预览或导出。') })
-  }
-  function generate() {
-    if (!project || !project.sources.length) return
-    void act('generate', async () => { if (dirty) await persist(); return autoCut(project.id) }, (result) => { accept(result); setSelectedShot(''); setMessage('已重新剪出一版。') })
-  }
-  function render() {
-    if (!project) return
-    void act('render', async () => { const saved = await persist(); return window.workshop.renderVideo(project.id, captionOverlays(saved)) }, (result) => { accept(result); setMessage('修改已应用到预览。') })
-  }
-  function save() {
-    if (!project) return
-    void act('save', async () => ({ ok: true, project: await persist() }), (result) => { accept(result); refreshList(); setMessage('工程已保存。') })
-  }
-  function selectMusic() {
-    if (!project) return
-    void act('music', async () => { if (dirty) await persist(); return window.workshop.selectVideoMusic(project.id) }, (result) => { accept(result); setMessage('配乐已选择，更新预览后生效。') })
-  }
-  function exportVideo() {
-    if (!project) return
-    void act('export', async () => {
-      if (!previewReady) {
-        const saved = await persist()
-        const rendered = await window.workshop.renderVideo(project.id, captionOverlays(saved))
-        if (!rendered.ok) return rendered
-        accept(rendered)
-      }
-      return window.workshop.exportVideo(project.id)
-    }, (result) => { if (result.savedPath) setMessage(`已导出：${result.savedPath}`) })
-  }
-  function returnToProjects() {
-    if (dirty && !window.confirm('当前修改尚未保存，确定返回工程列表吗？')) return
-    setProject(null); setSelectedShot(''); refreshList()
-  }
-  function chooseShot(id: string, index: number) {
-    setSelectedShot(id)
-    if (previewReady && player.current) player.current.currentTime = project!.shots.slice(0, index).reduce((sum, shot) => sum + shotDuration(shot), 0) + 0.05
-  }
+  function create() { void act('auto', async () => { const made = await window.workshop.createVideoProject(); if (!made.ok || !made.project) return made; setProject(made.project); const selected = await window.workshop.selectVideoFiles(made.project.id); if (!selected.ok || !selected.project?.sources.length) return selected; setProject(selected.project); const result = await autoCut(made.project.id); return { ...result, errors: selected.errors, reused: selected.reused } }, (r) => { if (r.project?.shots.length) setMessage('自动粗剪已完成。') }) }
+  function open(id: string) { void act('open', () => window.workshop.getVideoProject(id)) }
+  function addFiles() { if (!project) return; void act('auto', async () => { if (dirty) await persist(); const selected = await window.workshop.selectVideoFiles(project.id); if (!selected.ok || !selected.project || selected.project.sources.length === project.sources.length) return selected; setProject(selected.project); const result = await autoCut(project.id); return { ...result, errors: selected.errors } }, () => setMessage('已根据新素材更新粗剪。')) }
+  function useCached(hash: string) { void act('auto', async () => { let target = project; if (!target) { const made = await window.workshop.createVideoProject(); if (!made.ok || !made.project) return made; target = made.project; setProject(target) } else if (dirty) target = await persist(); const added = await window.workshop.addVideoMaterials(target.id, [hash]); if (!added.ok || !added.project) return added; if (added.project.sources.length === target.sources.length) return added; setProject(added.project); return autoCut(target.id) }, () => setMessage('已复用素材缓存并生成预览。')) }
+  async function showCache(hash: string) { setCacheLoading(true); setError(''); try { const result = await window.workshop.getVideoMaterialDetail(hash); if (!result.ok || !result.material) throw new Error(result.error || '读取缓存失败'); setCacheDetail({ material: result.material, frames: result.frames || [], nextOffset: result.nextOffset || 0 }) } catch (reason) { setError(reason instanceof Error ? reason.message : '读取缓存失败') } finally { setCacheLoading(false) } }
+  async function moreCache() { if (!cacheDetail || cacheLoading) return; setCacheLoading(true); try { const result = await window.workshop.getVideoMaterialDetail(cacheDetail.material.hash, cacheDetail.nextOffset); if (!result.ok) throw new Error(result.error || '读取画面失败'); setCacheDetail((old) => old ? { ...old, frames: [...old.frames, ...(result.frames || [])], nextOffset: result.nextOffset || old.nextOffset } : old) } catch (reason) { setError(reason instanceof Error ? reason.message : '读取画面失败') } finally { setCacheLoading(false) } }
+  function deleteCache(hash: string) { if (!window.confirm('删除这段素材缓存？已有视频工程会保留原视频副本，分析记录会被清除。')) return; void act('delete-cache', () => window.workshop.deleteVideoMaterial(hash), (result) => { setCacheDetail(null); setMessage(result.detachedProjects ? `缓存已删除，${result.detachedProjects} 个工程已保留原视频。` : '缓存已删除。') }) }
+  function deleteProject(id: string) { if (!window.confirm('删除这个视频工程及其预览？此操作无法撤销。')) return; void act('delete-project', () => window.workshop.deleteVideoProject(id), () => { if (project?.id === id) setProject(null); setMessage('视频工程已删除。') }) }
+  function deleteSource(source: VideoSource) { if (!project || !window.confirm(`从当前工程移除 ${source.name}？引用它的分镜也会移除。`)) return; void act('delete-source', async () => { if (dirty) await persist(); return window.workshop.deleteVideoSource(project.id, source.id) }, () => setMessage(`${source.name} 已从工程移除。`)) }
+  function regenerate() { if (project) void act('auto', async () => { if (dirty) await persist(); return autoCut(project.id) }, () => setMessage('已重新剪出一版。')) }
+  function render() { if (project) void act('render', async () => { const saved = await persist(); return window.workshop.renderVideo(project.id, overlayImages(saved)) }, () => setMessage('轨道修改已应用到预览。')) }
+  function save() { if (project) void act('save', async () => ({ ok: true, project: await persist() }), () => setMessage('工程已保存。')) }
+  function addAudio() { if (project) void act('audio', async () => { if (dirty) await persist(); return window.workshop.selectVideoMusic(project.id) }, () => setMessage('音频已添加到附加音频轨道。')) }
+  function exportVideo() { if (project) void act('export', async () => { if (!previewReady) { const saved = await persist(); const rendered = await window.workshop.renderVideo(project.id, overlayImages(saved)); if (!rendered.ok) return rendered } return window.workshop.exportVideo(project.id) }, (r) => { if (r.savedPath) setMessage(`已导出：${r.savedPath}`) }) }
+  function back() { if (dirty && !window.confirm('当前修改尚未保存，确定返回工程列表吗？')) return; setProject(null); setSelection(null); refresh() }
+  function follow(at: number) { const view = timelineScroll.current; if (view && (at * scale < view.scrollLeft + 20 || at * scale > view.scrollLeft + view.clientWidth - 80)) view.scrollLeft = Math.max(0, at * scale - view.clientWidth * 0.35) }
+  function seek(at: number) { setPlayhead(at); follow(at); if (previewReady && player.current) player.current.currentTime = Math.min(at, Math.max(0, duration - 0.05)) }
+  function select(lane: NonNullable<Selection>['lane'], id: string, at: number) { setSelection({ lane, id }); seek(at) }
+  function addText() { if (!project || !duration) return; const start = Math.min(Math.max(0, playhead), Math.max(0, duration - 0.3)); const item: VideoVisualOverlay = { id: newId(), type: 'text', text: '在这里输入文字', start, end: Math.min(duration, start + 3) }; update({ visualOverlays: [...project.visualOverlays, item] }); setSelection({ lane: 'visual', id: item.id }) }
+  function moveShot(index: number, delta: number) { if (!project || index + delta < 0 || index + delta >= project.shots.length) return; const shots = [...project.shots]; [shots[index], shots[index + delta]] = [shots[index + delta], shots[index]]; update({ shots }) }
+
+  if (!projectRoot) return <div className="video-page video-gate"><FolderOpen size={38} /><h1>先打开一个项目</h1><p>视频工程、素材和分析缓存会保存在当前项目文件夹中。</p><button className="video-button primary" onClick={chooseFolder}>选择项目</button></div>
 
   if (!project) return <div className="video-page video-home">
-    <div className="video-home-heading"><div><h1>宣传视频</h1><p>选择原始视频，系统自动理解画面、规划时长并剪出预览。</p></div><button className="video-button primary" onClick={create} disabled={!!busy}>{busy === 'import' ? <LoaderCircle size={17} className="spin" /> : <Plus size={17} />}选择视频，自动生成</button></div>
-    {projects.length ? <section className="video-recent"><h2>最近生成</h2><div>{projects.map((item) => <button key={item.id} onClick={() => open(item.id)} disabled={!!busy}><span className="video-recent-icon"><Film size={19} /></span><span className="video-recent-copy"><strong>{item.name}</strong><small>{item.duration ? `${clockTime(item.duration)} 成片` : '尚未生成'}　{new Date(item.updatedAt).toLocaleDateString('zh-CN')}</small></span><span aria-hidden="true">↗</span></button>)}</div></section> : <div className="video-home-empty"><Clapperboard size={40} strokeWidth={1.4} /><h2>从视频到成片，只需选择素材</h2><p>可以一次选择多段视频。完成后可删减镜头、调整顺序和字幕。</p><button className="video-button primary" onClick={create} disabled={!!busy}>选择视频</button></div>}
-    {(busy || progress) && <div className="video-feedback" role="status"><LoaderCircle size={16} className="spin" />{progress?.label || '正在准备视频…'}</div>}
+    <div className="video-kicker">{projectName} / 宣传视频</div>
+    {busy === 'auto' ? <VideoProcessing progress={progress} history={history} /> : <div className="video-hero"><div><span>AUTOMATIC VIDEO STUDIO</span><h1>把素材交给 AI，<br />很快得到第一版。</h1><p>自动理解画面、安排叙事、剪出预览。完成后可在分轨时间线上做简单调整。</p><button className="video-button primary large" onClick={create} disabled={!!busy}><Plus size={18} />选择视频，自动生成</button></div><div className="video-hero-art"><Clapperboard size={48} /><small>UPLOAD → UNDERSTAND → EDIT</small></div></div>}
     {error && <div className="video-feedback error" role="alert">{error}</div>}
+    {message && <div className="video-feedback success"><Check size={15} />{message}</div>}
+    {projects.length > 0 && <section className="video-home-section"><div className="video-section-head"><h2>最近工程</h2><span>保存在当前项目中</span></div><div className="video-project-list">{projects.map((item) => <div className="video-project-card" key={item.id}><button className="video-project-open" onClick={() => open(item.id)} disabled={!!busy}><Film size={18} /><strong>{item.name}</strong><small>{item.duration ? fmt(item.duration) : '尚未生成'} · {new Date(item.updatedAt).toLocaleDateString('zh-CN')}</small><span>↗</span></button><button className="video-card-delete" onClick={() => deleteProject(item.id)} disabled={!!busy} title={`删除${item.name}`} aria-label={`删除${item.name}`}><Trash2 size={16} /></button></div>)}</div></section>}
+    {materials.length > 0 && <section className="video-home-section"><div className="video-section-head"><h2>素材缓存</h2><span>{materials.length} 段素材 · 点击查看 AI 分析记录</span></div><div className="video-material-grid">{materials.map((item) => <button key={item.hash} onClick={() => void showCache(item.hash)} disabled={!!busy || cacheLoading}><span className="video-material-thumb">{item.thumb && <img src={item.thumb} alt="" />}</span><span><strong title={item.name}>{item.name}</strong><small>{fmt(item.duration)} · {item.frameCount} 帧 · {item.summary ? '已分析' : '等待分析'}</small></span><span className="video-card-arrow">查看 ↗</span></button>)}</div></section>}
+    {cacheDetail && <CacheDialog detail={cacheDetail} loading={cacheLoading} onClose={() => setCacheDetail(null)} onMore={() => void moreCache()} onUse={() => { const hash = cacheDetail.material.hash; setCacheDetail(null); useCached(hash) }} onDelete={() => deleteCache(cacheDetail.material.hash)} />}
   </div>
-
-  return <div className="video-page video-editor">
-    <header className="video-editor-header"><div className="video-project-heading"><button className="video-icon-button" title="返回工程列表" aria-label="返回工程列表" onClick={returnToProjects} disabled={!!busy}><ArrowLeft size={18} /></button><div><input aria-label="工程名称" value={project.name} onChange={(event) => update({ name: event.target.value })} /><span>{project.sources.length} 段素材{project.shots.length ? `　·　自动剪出 ${project.shots.length} 个镜头　${clockTime(total)}` : '　·　等待自动剪辑'}</span></div></div><div className="video-header-actions">{dirty && <span className="video-unsaved">未保存</span>}{dirty && <button className="video-button quiet" onClick={save} disabled={!!busy}><Save size={15} />保存</button>}<button className="video-button quiet" onClick={addFiles} disabled={!!busy}><Plus size={16} />添加视频</button>{project.shots.length > 0 && <button className="video-button primary" onClick={exportVideo} disabled={!!busy}><Download size={16} />导出 MP4</button>}</div></header>
-    {project.sources.length ? <>
-      <section className="video-viewer"><div className="video-viewer-head"><div><h2>{project.shots.length ? '成片预览' : '准备自动剪辑'}</h2><span>{project.shots.length ? (previewReady ? '可直接导出' : '有修改待应用') : '素材已导入'}</span></div><div>{project.shots.length > 0 && <button className="video-button quiet" onClick={generate} disabled={!!busy}><WandSparkles size={16} />重新剪一版</button>}{project.shots.length > 0 && !previewReady && <button className="video-button primary" onClick={render} disabled={!!busy}><RefreshCw size={16} />应用修改</button>}{!project.shots.length && <button className="video-button primary" onClick={generate} disabled={!!busy}><WandSparkles size={16} />重试自动剪辑</button>}</div></div><div className={`video-stage ${project.aspect === '9:16' ? 'portrait' : ''}`}>{hasPreview ? <video ref={player} key={`${project.id}-${project.previewVersion}`} controls src={`xhs-video://preview/${project.id}/preview.mp4?v=${project.previewVersion}`} /> : <div className="video-stage-empty">{busy ? <LoaderCircle size={36} className="spin" /> : <Clapperboard size={36} strokeWidth={1.3} />}<span>{busy ? '正在制作预览…' : '自动剪辑完成后在这里预览'}</span></div>}{hasPreview && !previewReady && <span className="video-stale">这里仍是修改前的画面</span>}</div></section>
-      {project.shots.length > 0 && <section className="video-storyboard"><div className="video-section-title"><div><h2>镜头顺序</h2><span>点击镜头，做简单调整</span></div><span className="video-total">{clockTime(total)}</span></div><div className="video-shot-strip">{project.shots.map((shot, index) => { const source = project.sources.find((item) => item.id === shot.sourceId); return <button key={shot.id} className={`video-shot ${current?.id === shot.id ? 'selected' : ''}`} onClick={() => chooseShot(shot.id, index)}><span className="video-shot-image">{source?.thumb && <img src={source.thumb} alt="" />}<b>{String(index + 1).padStart(2, '0')}</b></span><span className="video-shot-info"><strong>{shot.role || '片段'}</strong><small>{shotDuration(shot).toFixed(1)} 秒</small></span></button> })}</div>{current && currentSource && <div className="video-quick-edit"><div className="video-quick-title"><span><Scissors size={17} />调整镜头 {String(project.shots.indexOf(current) + 1).padStart(2, '0')}</span><button className="video-icon-button" aria-label="收起镜头调整" title="收起" onClick={() => setSelectedShot('')}><X size={17} /></button></div><div className="video-quick-fields"><label>开始 <input type="number" min={0} max={current.end - 0.2} step={0.1} value={current.start} onChange={(event) => updateShot(current.id, { start: Number(event.target.value) })} /><span>秒</span></label><label>结束 <input type="number" min={current.start + 0.2} max={currentSource.duration} step={0.1} value={current.end} onChange={(event) => updateShot(current.id, { end: Number(event.target.value) })} /><span>秒</span></label><label className="video-caption-field">字幕 <input value={current.caption} onChange={(event) => updateShot(current.id, { caption: event.target.value })} placeholder="留空不显示字幕" /></label></div><div className="video-quick-actions"><button className="video-icon-button" title="前移镜头" aria-label="前移镜头" onClick={() => reorder(project.shots.indexOf(current), -1)} disabled={project.shots[0]?.id === current.id}><ArrowUp size={17} /></button><button className="video-icon-button" title="后移镜头" aria-label="后移镜头" onClick={() => reorder(project.shots.indexOf(current), 1)} disabled={project.shots.at(-1)?.id === current.id}><ArrowDown size={17} /></button><button className="video-button danger" onClick={() => { update({ shots: project.shots.filter((shot) => shot.id !== current.id) }); setSelectedShot('') }}><Trash2 size={16} />删除镜头</button></div></div>}</section>}
-      <div className="video-bottom-tools"><details className="video-detail"><summary><span><FolderOpen size={17} />原始素材 <small>{project.sources.length} 段</small></span><ChevronDown size={16} /></summary><div className="video-source-list">{project.sources.map((source) => <div className="video-source" key={source.id}><span>{source.thumb && <img src={source.thumb} alt="" />}</span><div><strong title={source.path}>{source.name}</strong><small>{clockTime(source.duration)}　{source.width}×{source.height}</small></div></div>)}</div></details><details className="video-detail"><summary><span><Music2 size={17} />成片设置 <small>{project.aspect} · {project.audioMode === 'keep' ? '保留现场声音' : '静音'}</small></span><ChevronDown size={16} /></summary><div className="video-output-settings"><label>画幅 <select value={project.aspect} onChange={(event) => update({ aspect: event.target.value as VideoProject['aspect'] })}><option value="16:9">16:9 横版</option><option value="9:16">9:16 竖版</option></select></label><label className="video-check"><input type="checkbox" checked={project.audioMode === 'keep'} onChange={(event) => update({ audioMode: event.target.checked ? 'keep' : 'mute' })} />保留原片声音</label><div className="video-music-row"><button className="video-button quiet" onClick={selectMusic} disabled={!!busy}>{project.musicPath ? '更换配乐' : '选择配乐'}</button>{project.musicPath && <button className="video-button danger" onClick={() => update({ musicPath: '' })}>移除配乐</button>}</div>{project.musicPath && <><small className="video-music-name">{project.musicPath.split(/[\\/]/).at(-1)}</small><label>配乐音量 <input type="range" min="0" max="1" step="0.05" value={project.musicVolume ?? 0.25} onChange={(event) => update({ musicVolume: Number(event.target.value) })} /></label></>}</div></details></div>
-    </> : <div className="video-import-empty"><FolderOpen size={36} strokeWidth={1.4} /><h2>选择视频，自动生成粗剪</h2><p>一次可以选择多段素材；无需填写目标或设置时长。</p><button className="video-button primary" onClick={addFiles} disabled={!!busy}>选择视频</button></div>}
-    {(busy || progress) && <div className="video-feedback" role="status"><LoaderCircle size={16} className="spin" />{progress ? `${progress.label}${progress.total > 1 ? ` ${progress.current}/${progress.total}` : ''}` : '正在处理视频…'}</div>}
-    {error && <div className="video-feedback error" role="alert">{error}</div>}{message && <div className="video-feedback success"><Check size={16} />{message}</div>}
+  let cursor = 0
+  const positions = project.shots.map((shot) => { const start = cursor; cursor += length(shot); return { shot, start } })
+  const ticks = Array.from({ length: Math.floor(duration / 10) + 2 }, (_, index) => index * 10)
+  return <div className="video-page video-studio"><header className="video-studio-header"><div className="video-project-title"><button className="video-icon-button" onClick={back} title="返回工程列表" disabled={!!busy}><ArrowLeft size={17} /></button><div><small>{projectName} / 宣传视频</small><input aria-label="工程名称" value={project.name} onChange={(event) => update({ name: event.target.value })} /><span>{project.sources.length} 段素材 · {project.shots.length} 个镜头 · {fmt(duration)}</span></div></div><div className="video-header-actions">{dirty && <button className="video-button" onClick={save} disabled={!!busy}><Save size={15} />保存</button>}<button className="video-button" onClick={addFiles} disabled={!!busy}><Plus size={15} />添加视频</button><button className="video-button primary" onClick={exportVideo} disabled={!!busy || !project.shots.length}><Download size={15} />导出 MP4</button></div></header>
+    {busy === 'auto' || busy === 'render' ? <VideoProcessing progress={progress} history={history} /> : <div className="video-view-row"><section className="video-viewer"><div className="video-panel-head"><div><small>PREVIEW</small><h2>成片预览</h2></div><div><button className="video-button" onClick={regenerate} disabled={!!busy || !project.sources.length}><WandSparkles size={15} />重新剪辑</button>{!previewReady && project.shots.length > 0 && <button className="video-button primary" onClick={render} disabled={!!busy}><RefreshCw size={15} />应用修改</button>}</div></div><div className={`video-screen ${project.aspect === '9:16' ? 'portrait' : ''}`}>{project.previewVersion ? <video ref={player} key={`${project.id}-${project.previewVersion}`} controls src={`xhs-video://preview/${project.id}/preview.mp4?v=${project.previewVersion}`} onTimeUpdate={(event) => { setPlayhead(event.currentTarget.currentTime); follow(event.currentTarget.currentTime) }} /> : <div className="video-screen-empty"><Clapperboard size={35} /><span>自动剪辑完成后在这里预览</span></div>}{project.previewVersion > 0 && !previewReady && <span className="video-stale">修改尚未应用</span>}</div><div className="video-viewer-foot"><span>{project.durationReason || '成片时长由素材内容决定'}</span><strong>{fmt(playhead)} / {fmt(duration)}</strong></div></section><aside className="video-sources"><div className="video-panel-head"><div><small>MEDIA BIN</small><h2>素材库</h2></div><span>{project.sources.length} 段</span></div><div className="video-source-list">{project.sources.map((source) => <div key={source.id} className="video-source"><span>{source.thumb && <img src={source.thumb} alt="" />}</span><div><strong title={source.name}>{source.name}</strong><small>{fmt(source.duration)} · {source.width}×{source.height}</small>{source.cached && <b>已复用分析</b>}</div><button className="video-source-delete" title={`移除${source.name}`} aria-label={`移除${source.name}`} onClick={() => deleteSource(source)} disabled={!!busy}><Trash2 size={14} /></button></div>)}</div><div className="video-source-foot">素材保存在当前项目中</div></aside></div>}
+    {busy !== 'auto' && busy !== 'render' && project.shots.length > 0 && <section className="video-timeline"><div className="video-timeline-header"><div><small>TIMELINE</small><h2>剪辑时间线</h2><span>选择片段即可调整</span></div><div><button className="video-button" onClick={addText} disabled={!!busy}><Type size={15} />添加文字</button><button className="video-button" onClick={addAudio} disabled={!!busy}><Music2 size={15} />添加音频</button><label className="video-zoom">缩放 <input type="range" min="12" max="60" step="4" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label><select value={project.aspect} aria-label="画幅" onChange={(event) => update({ aspect: event.target.value as VideoProject['aspect'] })}><option value="16:9">16:9 横版</option><option value="9:16">9:16 竖版</option></select></div></div><div className="video-timeline-body"><div className="video-track-labels"><div>轨道</div><div><Type size={15} /><span>附加视觉<small>V2 · 文字</small></span></div><div><Film size={15} /><span>视频<small>V1 · 原片</small></span></div><div><button className="video-lane-toggle" onClick={() => update({ audioMode: project.audioMode === 'mute' ? 'keep' : 'mute' })} title="切换原声">{project.audioMode === 'mute' ? <VolumeX size={15} /> : <Volume2 size={15} />}</button><span>原视频音频<small>A1 · {project.audioMode === 'mute' ? '静音' : '开启'}</small></span></div><div><Music2 size={15} /><span>附加音频<small>A2 · 配乐/音效</small></span></div></div><div className="video-timeline-scroll" ref={timelineScroll}><div className="video-timeline-canvas" style={{ width: timelineWidth }}><div className="video-ruler" onClick={(event) => seek(Math.max(0, Math.min(duration, (event.clientX - event.currentTarget.getBoundingClientRect().left) / scale)))}>{ticks.map((tick) => <span key={tick} style={{ left: tick * scale }}>{fmt(tick)}</span>)}</div><div className="video-lane visual">{project.visualOverlays.map((item) => <button key={item.id} className={`video-clip visual ${selection?.id === item.id ? 'selected' : ''}`} style={{ left: item.start * scale, width: Math.max(28, (item.end - item.start) * scale) }} onClick={() => select('visual', item.id, item.start)} title={item.text}><Type size={13} /><span>{item.text}</span></button>)}</div><div className="video-lane footage">{positions.map(({ shot, start }) => { const source = project.sources.find((s) => s.id === shot.sourceId); return <button key={shot.id} className={`video-clip footage ${selection?.id === shot.id && selection.lane === 'video' ? 'selected' : ''}`} style={{ left: start * scale, width: Math.max(26, length(shot) * scale) }} onClick={() => select('video', shot.id, start)} title={shot.role || source?.name}>{source?.thumb && <img src={source.thumb} alt="" />}<span>{shot.role || source?.name}</span></button> })}</div><div className={`video-lane source-audio ${project.audioMode === 'mute' ? 'muted' : ''}`}>{positions.map(({ shot, start }) => { const source = project.sources.find((s) => s.id === shot.sourceId); return <button key={shot.id} className={`video-clip source-audio ${selection?.id === shot.id && selection.lane === 'source' ? 'selected' : ''}`} style={{ left: start * scale, width: Math.max(26, length(shot) * scale) }} onClick={() => select('source', shot.id, start)} title={source?.hasAudio ? `${source.name} 原声` : '无原声'}><i /><span>{source?.hasAudio ? source.name : '无原声'}</span></button> })}</div><div className="video-lane added-audio">{project.audioClips.map((item) => <button key={item.id} className={`video-clip added-audio ${selection?.id === item.id ? 'selected' : ''}`} style={{ left: item.start * scale, width: Math.max(28, item.duration * scale) }} onClick={() => select('audio', item.id, item.start)} title={item.name}><i /><span>{item.name}</span></button>)}</div><div className="video-playhead" style={{ left: playhead * scale }} /></div></div></div><div className="video-timeline-foot"><span><Scissors size={14} /> {project.shots.length} 个镜头</span><span>点击时间尺定位 · {fmt(duration)}</span></div></section>}
+    {busy !== 'auto' && busy !== 'render' && selection && <section className="video-inspector"><div className="video-inspector-title"><div><small>QUICK EDIT</small><h2>{selection.lane === 'video' ? '视频片段' : selection.lane === 'source' ? '原视频音频' : selection.lane === 'visual' ? '附加文字' : '附加音频'}</h2></div><button className="video-icon-button" onClick={() => setSelection(null)} title="关闭"><X size={16} /></button></div><div className="video-inspector-fields">{selection.lane === 'video' && selectedShot && <><strong>{selectedShot.role || selectedSource?.name}</strong><label>原片开始 <input type="number" min={0} max={selectedShot.end - 0.2} step="0.1" value={selectedShot.start} onChange={(e) => updateShot(selectedShot.id, { start: Number(e.target.value) })} /> 秒</label><label>原片结束 <input type="number" min={selectedShot.start + 0.2} max={selectedSource?.duration} step="0.1" value={selectedShot.end} onChange={(e) => updateShot(selectedShot.id, { end: Number(e.target.value) })} /> 秒</label><button className="video-button" onClick={() => moveShot(project.shots.indexOf(selectedShot), -1)} disabled={project.shots[0].id === selectedShot.id}>前移</button><button className="video-button" onClick={() => moveShot(project.shots.indexOf(selectedShot), 1)} disabled={project.shots.at(-1)?.id === selectedShot.id}>后移</button><button className="video-button danger" onClick={() => { update({ shots: project.shots.filter((s) => s.id !== selectedShot.id) }); setSelection(null) }}><Trash2 size={14} />删除</button></>}{selection.lane === 'source' && selectedShot && <><strong>{selectedSource?.name} · 原声</strong><label>片段音量 <input type="range" min="0" max="2" step="0.05" value={selectedShot.sourceVolume ?? 1} onChange={(e) => updateShot(selectedShot.id, { sourceVolume: Number(e.target.value) })} /> {Math.round((selectedShot.sourceVolume ?? 1) * 100)}%</label><button className="video-button" onClick={() => update({ audioMode: project.audioMode === 'mute' ? 'keep' : 'mute' })}>{project.audioMode === 'mute' ? '开启原声轨道' : '静音原声轨道'}</button></>}{selection.lane === 'visual' && selectedVisual && <><label className="wide">文字 <input value={selectedVisual.text} onChange={(e) => updateVisual(selectedVisual.id, { text: e.target.value })} /></label><label>开始 <input type="number" min={0} max={selectedVisual.end - 0.2} step="0.1" value={selectedVisual.start} onChange={(e) => updateVisual(selectedVisual.id, { start: Number(e.target.value) })} /> 秒</label><label>结束 <input type="number" min={selectedVisual.start + 0.2} max={duration} step="0.1" value={selectedVisual.end} onChange={(e) => updateVisual(selectedVisual.id, { end: Number(e.target.value) })} /> 秒</label><button className="video-button danger" onClick={() => { update({ visualOverlays: project.visualOverlays.filter((s) => s.id !== selectedVisual.id) }); setSelection(null) }}><Trash2 size={14} />删除</button></>}{selection.lane === 'audio' && selectedAudio && <><strong>{selectedAudio.name}</strong><label>时间线起点 <input type="number" min={0} max={duration} step="0.1" value={selectedAudio.start} onChange={(e) => updateAudio(selectedAudio.id, { start: Number(e.target.value) })} /> 秒</label><label>素材起点 <input type="number" min={0} step="0.1" value={selectedAudio.trimStart} onChange={(e) => updateAudio(selectedAudio.id, { trimStart: Number(e.target.value) })} /> 秒</label><label>时长 <input type="number" min="0.2" max={duration} step="0.1" value={selectedAudio.duration} onChange={(e) => updateAudio(selectedAudio.id, { duration: Number(e.target.value) })} /> 秒</label><label>音量 <input type="range" min={0} max={1} step={0.05} value={selectedAudio.volume} onChange={(e) => updateAudio(selectedAudio.id, { volume: Number(e.target.value) })} /> {Math.round(selectedAudio.volume * 100)}%</label><button className="video-button danger" onClick={() => { update({ audioClips: project.audioClips.filter((s) => s.id !== selectedAudio.id) }); setSelection(null) }}><Trash2 size={14} />删除</button></>}</div></section>}
+    {busy && busy !== 'auto' && busy !== 'render' && <div className="video-feedback" role="status"><LoaderCircle className="spin" size={15} />{progress?.label || '正在处理…'}</div>}{error && <div className="video-feedback error" role="alert">{error}</div>}{message && <div className="video-feedback success"><Check size={15} />{message}</div>}
   </div>
 }

@@ -14,10 +14,16 @@ interface Window {
     createVideoProject(): Promise<VideoResult>
     getVideoProject(id: string): Promise<VideoResult>
     selectVideoFiles(id: string): Promise<VideoResult>
+    listVideoMaterials(): Promise<VideoResult>
+    getVideoMaterialDetail(hash: string, offset?: number): Promise<VideoResult>
+    deleteVideoMaterial(hash: string): Promise<VideoResult>
+    deleteVideoProject(id: string): Promise<VideoResult>
+    deleteVideoSource(id: string, sourceId: string): Promise<VideoResult>
+    addVideoMaterials(id: string, hashes: string[]): Promise<VideoResult>
     selectVideoMusic(id: string): Promise<VideoResult>
     saveVideoProject(id: string, changes: Partial<VideoProject>): Promise<VideoResult>
     generateVideo(id: string): Promise<VideoResult>
-    renderVideo(id: string, overlays: Array<{ shotId: string; dataUrl: string }>): Promise<VideoResult>
+    renderVideo(id: string, overlays: Array<{ id: string; dataUrl: string }>): Promise<VideoResult>
     exportVideo(id: string): Promise<VideoResult>
     onVideoProgress(callback: (payload: VideoProgress) => void): () => void
     extractMaterial(filePaths: string[]): Promise<ApiResult>
@@ -74,11 +80,17 @@ interface Window {
 }
 
 type AssetKind = 'keywords' | 'references' | 'rules'
-type VideoSource = { id: string; path: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; enabled: boolean; mustInclude?: boolean; summary: string; thumb: string; frames: Array<{ at: number; file: string }> }
-type VideoShot = { id: string; sourceId: string; start: number; end: number; cropX?: number; cropY?: number; caption: string; role: string; reason: string; locked: boolean }
-type VideoProject = { id: string; name: string; brief: string; aspect: '16:9' | '9:16'; audioMode?: 'mute' | 'keep'; musicPath?: string; musicVolume?: number; sources: VideoSource[]; shots: VideoShot[]; durationReason?: string; status: string; updatedAt: string; previewVersion: number; version: number }
-type VideoResult = { ok: boolean; error?: string; project?: VideoProject; projects?: Array<{ id: string; name: string; updatedAt: string; duration: number }>; errors?: string[]; savedPath?: string }
-type VideoProgress = { phase: string; current: number; total: number; label: string }
+type VideoSource = { id: string; hash?: string; path: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; enabled: boolean; mustInclude?: boolean; summary: string; thumb: string; cached?: boolean; frameInsights?: VideoFrameInsight[]; frames: Array<{ at: number; file: string }> }
+type VideoShot = { id: string; sourceId: string; start: number; end: number; cropX?: number; cropY?: number; sourceVolume?: number; caption: string; role: string; reason: string; locked: boolean }
+type VideoVisualOverlay = { id: string; type: 'text'; text: string; start: number; end: number }
+type VideoAudioClip = { id: string; path: string; name: string; start: number; trimStart: number; duration: number; volume: number }
+type VideoFrameInsight = { at: number; scene: string; action: string; quality: string; recommendation: string; scope?: 'frame' | 'segment' }
+type VideoCachedFrame = { at: number; thumbnail: string; insight: VideoFrameInsight | null }
+type VideoMaterial = { hash: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; summary: string; thumb: string; frameCount: number; updatedAt: string }
+type VideoProject = { id: string; name: string; brief: string; aspect: '16:9' | '9:16'; audioMode?: 'mute' | 'keep'; sources: VideoSource[]; shots: VideoShot[]; visualOverlays: VideoVisualOverlay[]; audioClips: VideoAudioClip[]; durationReason?: string; status: string; updatedAt: string; previewVersion: number; version: number }
+type VideoResult = { ok: boolean; error?: string; project?: VideoProject; projects?: Array<{ id: string; name: string; updatedAt: string; duration: number }>; materials?: VideoMaterial[]; material?: VideoMaterial; frames?: VideoCachedFrame[]; nextOffset?: number; deletedId?: string; deletedHash?: string; detachedProjects?: number; errors?: string[]; reused?: number; savedPath?: string }
+type VideoProgressShot = { id: string; sourceName: string; thumbnail: string; start: number; end: number; role: string; reason: string }
+type VideoProgress = { phase: string; kind?: string; current: number; total: number; label: string; sourceId?: string; sourceName?: string; sourceHash?: string; thumbnail?: string; insight?: string; frameCount?: number; frameIndex?: number; frameAt?: number; frameInsight?: VideoFrameInsight; shotIndex?: number; shotTotal?: number; shot?: VideoProgressShot; reused?: boolean }
 type BatchAssetKind = AssetKind
 type ApiResult = { ok: boolean; data?: ProjectData; error?: string; folder?: string; initialized?: boolean; imported?: number; exported?: number; skipped?: number; failed?: number; savedPath?: string; imageUrl?: string; duplicateId?: string; archivedId?: string; taskId?: string; pageId?: string }
 type MaterialUploadFile = { name: string; path: string; size: number }

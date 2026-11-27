@@ -1,0 +1,124 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const { spawnSync } = require('node:child_process')
+const { registerVideoHandlers } = require('./video-workflow.cjs')
+
+function media(command, args) {
+  const result = spawnSync(command, args, { encoding: 'utf8' })
+  if (result.status !== 0) throw new Error(result.stderr || `${command} failed`)
+  return result.stdout
+}
+
+test('video projects stay in the selected folder, reuse vision analysis, and render independent tracks', async (t) => {
+  if (spawnSync('ffmpeg', ['-version']).status !== 0) return t.skip('ffmpeg unavailable')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xhs-video-test-'))
+  const otherRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'xhs-video-other-'))
+  const previousFetch = global.fetch
+  try {
+    const source = path.join(root, 'sample.mp4')
+    const audio = path.join(root, 'sound.wav')
+    const overlay = path.join(root, 'overlay.png')
+    media('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-y', source])
+    media('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000', '-t', '3', '-y', audio])
+    media('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=320x180', '-frames:v', '1', '-y', overlay])
+
+    let visionCalls = 0
+    let planningCalls = 0
+    global.fetch = async (_url, options) => {
+      const content = JSON.parse(options.body).messages[1].content
+      let answer
+      if (Array.isArray(content)) { visionCalls += 1; answer = { summary: '彩色测试画面', bestMoment: '画面清晰', quality: '良好', frames: content.filter((part) => part.type === 'image_url').map((_, index) => ({ scene: `第${index + 1}帧彩色测试画面`, action: '色块变化', quality: '清晰', recommendation: '适合入片' })) } }
+      else {
+        planningCalls += 1
+        const sources = JSON.parse(content.match(/素材：(\[[\s\S]*?\])。已锁定镜头：/)[1])
+        answer = { reason: '按可用画面规划 2 秒', shots: [{ sourceId: sources[0].id, start: 0, end: 2, role: '开场', reason: '画面清晰', caption: '测试字幕' }] }
+      }
+      return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }) }
+    }
+
+    const handlers = {}
+    let selectedRoot = root
+    let selectedFile = source
+    registerVideoHandlers({
+      ipcMain: { handle(name, handler) { handlers[name] = handler } },
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [selectedFile] }) },
+      getProjectRoot: () => selectedRoot,
+      getSettings: async () => ({ apiKey: 'test', baseUrl: 'http://example.test/v1', model: 'text', visionModel: 'vision' }),
+    })
+    const events = []
+    const event = { sender: { send(_name, payload) { events.push(payload) } } }
+    const call = async (name, ...args) => {
+      const result = await handlers[name](event, ...args)
+      assert.equal(result.ok, true, `${name}: ${result.error}`)
+      return result
+    }
+
+    const first = (await call('video:create')).project
+    await call('video:select', first.id)
+    await call('video:generate', first.id)
+    assert.equal(visionCalls, 1)
+    assert.equal(planningCalls, 1)
+    assert.ok(events.some((item) => item.kind === 'frame-queued'))
+    assert.ok(events.some((item) => item.kind === 'frame-done' && item.frameInsight.scene.includes('彩色测试画面')))
+    assert.ok(events.some((item) => item.kind === 'plan-shot' && item.shot.role === '开场'))
+    const cache = (await call('video:library')).materials[0]
+    assert.equal(cache.frameCount, 2)
+    const detail = await call('video:cache-detail', cache.hash)
+    assert.equal(detail.frames.length, 2)
+    assert.equal(detail.frames[0].insight.scope, 'frame')
+    assert.ok(detail.frames[0].thumbnail.startsWith('data:image/jpeg;base64,'))
+
+    selectedRoot = otherRoot
+    assert.deepEqual((await call('video:list')).projects, [])
+    selectedRoot = root
+    const second = (await call('video:create')).project
+    const imported = (await call('video:select', second.id)).project
+    assert.equal(imported.sources[0].cached, true)
+    const planned = (await call('video:generate', second.id)).project
+    assert.equal(visionCalls, 1)
+    assert.equal(planningCalls, 2)
+    assert.equal(planned.visualOverlays.length, 1)
+
+    selectedFile = audio
+    const withAudio = (await call('video:select-music', second.id)).project
+    assert.ok(withAudio.audioClips[0].path.startsWith(path.join(root, '宣传视频', second.id, 'audio')))
+    const image = `data:image/png;base64,${(await fs.readFile(overlay)).toString('base64')}`
+    const rendered = (await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])).project
+    assert.equal(rendered.status, 'ready')
+    const preview = path.join(root, '宣传视频', second.id, 'preview.mp4')
+    const info = JSON.parse(media('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', preview]))
+    assert.ok(info.streams.some((stream) => stream.codec_type === 'video'))
+    assert.ok(info.streams.some((stream) => stream.codec_type === 'audio'))
+    assert.ok(Number(info.format.duration) >= 1.9)
+
+    await fs.cp(path.join(root, '宣传视频'), path.join(otherRoot, '宣传视频'), { recursive: true })
+    selectedRoot = otherRoot
+    const moved = (await call('video:get', second.id)).project
+    assert.ok(moved.sources[0].path.startsWith(path.join(otherRoot, '宣传视频', '素材库')))
+    assert.ok(moved.audioClips[0].path.startsWith(path.join(otherRoot, '宣传视频', second.id, 'audio')))
+    await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])
+    assert.ok(events.some((item) => item.kind === 'render-active'))
+    assert.ok(events.some((item) => item.kind === 'render-shot'))
+    const removed = await call('video:cache-delete', cache.hash)
+    assert.equal(removed.detachedProjects, 2)
+    assert.equal((await call('video:library')).materials.length, 0)
+    const detached = (await call('video:get', second.id)).project
+    assert.ok(detached.sources[0].path.startsWith(path.join(otherRoot, '宣传视频', second.id, 'media')))
+    assert.equal(detached.sources[0].summary, '')
+    await fs.access(path.join(otherRoot, '宣传视频', second.id, 'preview.mp4'))
+    const withoutSource = (await call('video:source-delete', second.id, detached.sources[0].id)).project
+    assert.equal(withoutSource.sources.length, 0)
+    assert.equal(withoutSource.shots.length, 0)
+    assert.equal(withoutSource.previewVersion, 0)
+    await assert.rejects(fs.access(detached.sources[0].path))
+    await call('video:delete', second.id)
+    assert.ok(!(await call('video:list')).projects.some((item) => item.id === second.id))
+  } finally {
+    global.fetch = previousFetch
+    await fs.rm(root, { recursive: true, force: true })
+    await fs.rm(otherRoot, { recursive: true, force: true })
+  }
+})

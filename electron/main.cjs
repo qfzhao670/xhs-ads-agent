@@ -2469,12 +2469,12 @@ ipcMain.handle('image:export-set', async (_event, taskId) => {
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'xhs-video', privileges: { standard: true, secure: true, stream: true } }])
 app.whenReady().then(() => {
-  const videoRoot = path.join(app.getPath('userData'), 'video-workspace')
+  const videoRoot = () => currentRoot ? path.join(currentRoot, '宣传视频') : ''
   protocol.handle('xhs-video', (request) => {
     const url = new URL(request.url)
     const parts = url.pathname.split('/').filter(Boolean)
     if (url.hostname !== 'preview' || parts.length !== 2 || !/^[a-f0-9-]{36}$/.test(parts[0]) || parts[1] !== 'preview.mp4') return new Response('Not found', { status: 404 })
-    const file = path.join(videoRoot, parts[0], 'preview.mp4')
+    const file = path.join(videoRoot(), parts[0], 'preview.mp4')
     let size
     try { size = fs.statSync(file).size } catch { return new Response('Not found', { status: 404 }) }
     const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '')
@@ -2489,7 +2489,7 @@ app.whenReady().then(() => {
     const stream = Readable.toWeb(fs.createReadStream(file, { start, end }))
     return new Response(stream, { status: range ? 206 : 200, headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) } })
   })
-  registerVideoHandlers({ app, ipcMain, dialog, getSettings: async () => (await userConfig()).value })
+  registerVideoHandlers({ ipcMain, dialog, getProjectRoot: () => currentRoot, getSettings: async () => (await userConfig()).value })
   if (process.platform === 'darwin') app.dock.setIcon(applicationIconPath())
   createWindow()
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })

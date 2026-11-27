@@ -86,7 +86,7 @@ function sanitizeShots(shots, sources) {
     const start = clamp(shot.start, 0, source.duration - 0.2)
     const end = clamp(shot.end, start + 0.2, source.duration)
     if (end - start < 0.2) throw new Error(`素材 ${source.name} 的剪辑区间过短`)
-    return { id: String(shot.id || id()), sourceId: source.id, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), cropX: clamp(shot.cropX ?? 0.5, 0, 1), cropY: clamp(shot.cropY ?? 0.5, 0, 1), caption: String(shot.caption || '').slice(0, 80), role: String(shot.role || '').slice(0, 80), reason: String(shot.reason || '').slice(0, 180), locked: Boolean(shot.locked) }
+    return { id: String(shot.id || id()), sourceId: source.id, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), cropX: clamp(shot.cropX ?? 0.5, 0, 1), cropY: clamp(shot.cropY ?? 0.5, 0, 1), sourceVolume: clamp(shot.sourceVolume ?? 1, 0, 2), caption: String(shot.caption || '').slice(0, 80), role: String(shot.role || '').slice(0, 80), reason: String(shot.reason || '').slice(0, 180), locked: Boolean(shot.locked) }
   })
 }
 
@@ -96,19 +96,92 @@ function inferAspect(sources) {
   return portraitSeconds > landscapeSeconds ? '9:16' : '16:9'
 }
 
-function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
-  const root = path.join(app.getPath('userData'), 'video-workspace')
-  const projectPath = (projectId) => path.join(root, projectId, 'project.json')
-  const projectFolder = (projectId) => path.join(root, projectId)
+const timelineDuration = (project) => project.shots.reduce((sum, shot) => sum + shot.end - shot.start, 0)
+const imageData = async (file) => `data:image/jpeg;base64,${(await fs.readFile(file)).toString('base64')}`
+const materialHash = (value) => /^[a-f0-9]{64}$/.test(String(value || ''))
+
+async function fingerprint(file) {
+  const hash = crypto.createHash('sha256')
+  for await (const chunk of fsSync.createReadStream(file)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+function sanitizeVisuals(items, duration) {
+  if (!Array.isArray(items)) throw new Error('视觉轨道格式错误')
+  return items.slice(0, 100).flatMap((item) => {
+    const start = clamp(item.start, 0, duration)
+    const end = clamp(item.end, 0, duration)
+    if (end - start < 0.2 || !String(item.text || '').trim()) return []
+    return [{ id: String(item.id || id()), type: 'text', text: String(item.text).slice(0, 80), start, end }]
+  })
+}
+
+function sanitizeAudio(items, duration) {
+  if (!Array.isArray(items)) throw new Error('音频轨道格式错误')
+  return items.slice(0, 30).map((item) => ({
+    id: String(item.id || id()), path: String(item.path || ''), name: String(item.name || path.basename(String(item.path || ''))),
+    start: clamp(item.start, 0, duration), trimStart: Math.max(0, Number(item.trimStart) || 0),
+    duration: clamp(item.duration, 0.2, duration), volume: clamp(item.volume ?? 0.25, 0, 1),
+  })).filter((item) => item.path && item.start < duration - 0.19 && item.duration > 0.19)
+}
+
+function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings }) {
+  const root = () => {
+    const selected = getProjectRoot()
+    if (!selected) throw new Error('请先选择或创建项目')
+    return path.join(selected, '宣传视频')
+  }
+  const projectPath = (projectId) => path.join(root(), projectId, 'project.json')
+  const libraryFolder = (workspace = root()) => path.join(workspace, '素材库')
+  const libraryPath = (workspace = root()) => path.join(libraryFolder(workspace), 'index.json')
   const active = new Map()
-  const progress = (event, phase, current, total, label) => event.sender.send('video:progress', { phase, current, total, label })
+  const progress = (event, phase, current, total, label, detail = {}) => event.sender.send('video:progress', { phase, current, total, label, ...detail })
+  async function readLibrary(workspace = root()) {
+    try {
+      const library = JSON.parse(await fs.readFile(libraryPath(workspace), 'utf8'))
+      for (const item of Object.values(library.items || {})) {
+        const candidate = path.join(libraryFolder(workspace), item.hash, path.basename(item.path))
+        try { await fs.access(candidate); item.path = candidate } catch { /* Keep the recorded path for error reporting. */ }
+        for (const frame of item.frames || []) {
+          const image = path.join(libraryFolder(workspace), item.hash, 'frames', path.basename(frame.file))
+          try { await fs.access(image); frame.file = image } catch { /* Keep the recorded path. */ }
+        }
+      }
+      return library
+    } catch (error) {
+      if (error.code === 'ENOENT') return { items: {}, paths: {} }
+      throw error
+    }
+  }
+  async function saveLibrary(library, workspace = root()) {
+    await fs.mkdir(libraryFolder(workspace), { recursive: true })
+    await writeJson(libraryPath(workspace), library)
+  }
+  function materialSource(item, name = item.name) {
+    return { id: id(), hash: item.hash, path: item.path, name, duration: item.duration, width: item.width, height: item.height, hasAudio: item.hasAudio, enabled: true, mustInclude: false, summary: item.summary || '', frameInsights: item.frameInsights || [], frames: item.frames || [], thumb: item.thumb || '', cached: Boolean(item.summary) }
+  }
   async function load(projectId) {
     if (!/^[a-f0-9-]{36}$/.test(String(projectId))) throw new Error('无效的视频工程')
-    return JSON.parse(await fs.readFile(projectPath(projectId), 'utf8'))
+    const file = projectPath(projectId)
+    const project = JSON.parse(await fs.readFile(file, 'utf8'))
+    Object.defineProperty(project, '__projectFile', { value: file })
+    project.visualOverlays ||= []
+    project.audioClips ||= []
+    const workspace = path.dirname(path.dirname(file))
+    for (const source of project.sources || []) if (source.hash) {
+      const candidate = path.join(libraryFolder(workspace), source.hash, path.basename(source.path))
+      try { await fs.access(candidate); source.path = candidate } catch { /* The source may still exist at its recorded path. */ }
+      source.frameInsights ||= []
+    }
+    for (const clip of project.audioClips) {
+      const candidate = path.join(path.dirname(file), 'audio', path.basename(clip.path))
+      try { await fs.access(candidate); clip.path = candidate } catch { /* Legacy clips may still point outside the project. */ }
+    }
+    return project
   }
   async function save(project) {
     project.updatedAt = new Date().toISOString()
-    await writeJson(projectPath(project.id), project)
+    await writeJson(project.__projectFile || projectPath(project.id), project)
     return project
   }
   async function withErrors(callback) {
@@ -117,59 +190,190 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
   }
 
   ipcMain.handle('video:list', () => withErrors(async () => {
-    await fs.mkdir(root, { recursive: true })
-    const entries = await fs.readdir(root, { withFileTypes: true })
+    const workspace = root()
+    await fs.mkdir(workspace, { recursive: true })
+    const entries = await fs.readdir(workspace, { withFileTypes: true })
     const projects = []
     for (const entry of entries) if (entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name)) {
-      try { const project = await load(entry.name); projects.push({ id: project.id, name: project.name, updatedAt: project.updatedAt, duration: project.shots?.reduce((sum, shot) => sum + shot.end - shot.start, 0) || 0 }) } catch { /* Skip damaged entry. */ }
+      try { const project = JSON.parse(await fs.readFile(path.join(workspace, entry.name, 'project.json'), 'utf8')); projects.push({ id: project.id, name: project.name, updatedAt: project.updatedAt, duration: project.shots?.reduce((sum, shot) => sum + shot.end - shot.start, 0) || 0 }) } catch { /* Skip damaged entry. */ }
     }
     return { projects: projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }
   }))
   ipcMain.handle('video:create', () => withErrors(async () => {
-    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'keep', musicPath: '', musicVolume: 0.25, sources: [], shots: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
-    await fs.mkdir(projectFolder(project.id), { recursive: true })
+    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'keep', sources: [], shots: [], visualOverlays: [], audioClips: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
+    const file = projectPath(project.id)
+    Object.defineProperty(project, '__projectFile', { value: file })
+    await fs.mkdir(path.dirname(file), { recursive: true })
     await save(project)
     return { project }
   }))
   ipcMain.handle('video:get', (_event, projectId) => withErrors(async () => ({ project: await load(projectId) })))
-  ipcMain.handle('video:select', (event, projectId) => withErrors(async () => {
+  ipcMain.handle('video:library', () => withErrors(async () => {
+    const library = await readLibrary()
+    return { materials: Object.values(library.items).map(({ frames, frameInsights, ...item }) => ({ ...item, frameCount: frames?.length || 0 })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }
+  }))
+  ipcMain.handle('video:cache-detail', (_event, hash, offset = 0) => withErrors(async () => {
+    if (!materialHash(hash)) throw new Error('无效的素材缓存')
+    const library = await readLibrary()
+    const item = library.items[hash]
+    if (!item) throw new Error('缓存已不存在')
+    const start = clamp(offset, 0, item.frames?.length || 0)
+    const slice = (item.frames || []).slice(start, start + 24)
+    const fallbackInsight = (at) => {
+      const row = String(item.summary || '').split('\n').find((line) => { const match = line.match(/^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)秒：/); return match && at >= Number(match[1]) - 0.1 && at <= Number(match[2]) + 0.1 }) || String(item.summary || '').split('\n')[0] || ''
+      if (!row) return null
+      const description = row.split('；推荐：')[0].replace(/^\d+(?:\.\d+)?-\d+(?:\.\d+)?秒：/, '')
+      const marker = `${at.toFixed(1)}秒：`
+      const start = description.indexOf(marker)
+      const next = start >= 0 ? description.slice(start + marker.length).search(/；\d+(?:\.\d+)?秒：/) : -1
+      const scene = start >= 0 ? description.slice(start + marker.length, next >= 0 ? start + marker.length + next : undefined).trim() : description.trim()
+      return { at, scene: scene.slice(0, 300), action: '', quality: (row.split('；画质：')[1] || '').slice(0, 180), recommendation: (row.split('；推荐：')[1] || '').split('；画质：')[0].slice(0, 180), scope: 'segment' }
+    }
+    const frames = await Promise.all(slice.map(async (frame, index) => ({
+      at: frame.at, thumbnail: await imageData(frame.file).catch(() => ''),
+      insight: item.frameInsights?.[start + index] || fallbackInsight(frame.at),
+    })))
+    return { material: { hash: item.hash, name: item.name, duration: item.duration, width: item.width, height: item.height, hasAudio: item.hasAudio, summary: item.summary, thumb: item.thumb, frameCount: item.frames?.length || 0, updatedAt: item.updatedAt }, frames, nextOffset: start + frames.length }
+  }))
+  ipcMain.handle('video:delete', (_event, projectId) => withErrors(async () => {
+    if (!/^[a-f0-9-]{36}$/.test(String(projectId))) throw new Error('无效的视频工程')
+    if (active.has(projectId)) throw new Error('视频正在处理，完成后再删除')
     const project = await load(projectId)
-    const selection = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: '视频', extensions: [...VIDEO_EXTENSIONS].map((ext) => ext.slice(1)) }] })
-    if (selection.canceled) return { project }
-    const existing = new Set(project.sources.map((source) => source.path))
-    const errors = []
-    for (const file of selection.filePaths) {
-      if (existing.has(file)) continue
-      try {
-        const metadata = await probe(file)
-        const sourceId = id()
-        const thumbFile = path.join(projectFolder(projectId), `${sourceId}-thumb.jpg`)
-        await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(Math.min(0.5, metadata.duration / 2)), '-i', file, '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '6', '-y', thumbFile])
-        const thumb = `data:image/jpeg;base64,${(await fs.readFile(thumbFile)).toString('base64')}`
-        project.sources.push({ id: sourceId, path: file, name: path.basename(file), ...metadata, enabled: true, mustInclude: false, summary: '', frames: [], thumb })
-        existing.add(file)
-      } catch (error) { errors.push(`${path.basename(file)}：${error.message}`) }
+    await fs.rm(path.dirname(project.__projectFile), { recursive: true })
+    return { deletedId: projectId }
+  }))
+  ipcMain.handle('video:source-delete', (_event, projectId, sourceId) => withErrors(async () => {
+    if (active.has(projectId)) throw new Error('视频正在处理，完成后再移除素材')
+    const project = await load(projectId)
+    const source = project.sources.find((item) => item.id === sourceId)
+    if (!source) throw new Error('视频素材已不存在')
+    project.sources = project.sources.filter((item) => item.id !== sourceId)
+    project.shots = project.shots.filter((shot) => shot.sourceId !== sourceId)
+    project.visualOverlays = sanitizeVisuals(project.visualOverlays, timelineDuration(project))
+    project.audioClips = sanitizeAudio(project.audioClips, timelineDuration(project))
+    if (!project.shots.length) project.durationReason = ''
+    project.version += 1
+    project.previewVersion = 0
+    project.status = 'edited'
+    await save(project)
+    const ownedFolder = path.join(path.dirname(project.__projectFile), 'media') + path.sep
+    if (source.path.startsWith(ownedFolder) && !project.sources.some((item) => item.path === source.path)) await fs.rm(source.path, { force: true })
+    return { project }
+  }))
+  ipcMain.handle('video:cache-delete', (_event, hash) => withErrors(async () => {
+    if (!materialHash(hash)) throw new Error('无效的素材缓存')
+    if (active.size) throw new Error('有视频正在分析，完成后再删除缓存')
+    const workspace = root()
+    const library = await readLibrary(workspace)
+    const item = library.items[hash]
+    if (!item) throw new Error('缓存已不存在')
+    const entries = await fs.readdir(workspace, { withFileTypes: true })
+    let detachedProjects = 0
+    for (const entry of entries) if (entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name)) {
+      const file = path.join(workspace, entry.name, 'project.json')
+      let project
+      try { project = JSON.parse(await fs.readFile(file, 'utf8')) } catch { continue }
+      const references = (project.sources || []).filter((source) => source.hash === hash)
+      if (!references.length) continue
+      const mediaFolder = path.join(workspace, entry.name, 'media')
+      await fs.mkdir(mediaFolder, { recursive: true })
+      for (const source of references) {
+        const stored = path.join(mediaFolder, `${source.id}${path.extname(item.path)}`)
+        try { await fs.link(item.path, stored) } catch (error) {
+          if (error.code !== 'EEXIST') await fs.copyFile(item.path, stored)
+        }
+        source.path = stored
+        delete source.hash
+        source.cached = false
+        source.frames = []
+        source.frameInsights = []
+        source.summary = ''
+      }
+      project.updatedAt = new Date().toISOString()
+      await writeJson(file, project)
+      detachedProjects += 1
+    }
+    delete library.items[hash]
+    for (const [file, cached] of Object.entries(library.paths || {})) if (cached.hash === hash) delete library.paths[file]
+    await saveLibrary(library, workspace)
+    await fs.rm(path.join(libraryFolder(workspace), hash), { recursive: true, force: true })
+    return { deletedHash: hash, detachedProjects }
+  }))
+  ipcMain.handle('video:add-library', (_event, projectId, hashes) => withErrors(async () => {
+    const project = await load(projectId)
+    const workspace = path.dirname(path.dirname(project.__projectFile))
+    const library = await readLibrary(workspace)
+    const existing = new Set(project.sources.map((source) => source.hash))
+    for (const hash of Array.isArray(hashes) ? hashes : []) {
+      const item = library.items[String(hash)]
+      if (!item || existing.has(hash)) continue
+      await fs.access(item.path)
+      project.sources.push(materialSource(item))
+      existing.add(hash)
     }
     if (!project.shots.length && project.sources.length) project.aspect = inferAspect(project.sources)
     await save(project)
-    progress(event, 'selected', project.sources.length, project.sources.length, '素材已导入')
-    return { project, errors }
+    return { project }
+  }))
+  ipcMain.handle('video:select', (event, projectId) => withErrors(async () => {
+    const project = await load(projectId)
+    const workspace = path.dirname(path.dirname(project.__projectFile))
+    const selection = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: '视频', extensions: [...VIDEO_EXTENSIONS].map((ext) => ext.slice(1)) }] })
+    if (selection.canceled) return { project }
+    const existing = new Set(project.sources.map((source) => source.hash))
+    const library = await readLibrary(workspace)
+    const errors = []
+    let reused = 0
+    for (let index = 0; index < selection.filePaths.length; index++) {
+      const file = selection.filePaths[index]
+      try {
+        progress(event, 'importing', index, selection.filePaths.length, `正在整理 ${path.basename(file)}`)
+        const stat = await fs.stat(file)
+        const cachedPath = library.paths[file]
+        const hash = cachedPath?.size === stat.size && cachedPath?.mtimeMs === stat.mtimeMs ? cachedPath.hash : await fingerprint(file)
+        if (existing.has(hash)) { reused += 1; continue }
+        let item = library.items[hash]
+        if (item) {
+          try { await fs.access(item.path) } catch { item = null }
+        }
+        if (!item) {
+          const metadata = await probe(file)
+          const materialFolder = path.join(libraryFolder(workspace), hash)
+          await fs.mkdir(materialFolder, { recursive: true })
+          const stored = path.join(materialFolder, `source${path.extname(file).toLowerCase()}`)
+          await fs.copyFile(file, stored)
+          const thumbFile = path.join(materialFolder, 'thumb.jpg')
+          await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(Math.min(0.5, metadata.duration / 2)), '-i', stored, '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '6', '-y', thumbFile])
+          item = { hash, path: stored, name: path.basename(file), ...metadata, thumb: await imageData(thumbFile), summary: '', frames: [], updatedAt: new Date().toISOString() }
+          library.items[hash] = item
+        } else reused += 1
+        library.paths[file] = { hash, size: stat.size, mtimeMs: stat.mtimeMs }
+        project.sources.push(materialSource(item, path.basename(file)))
+        existing.add(hash)
+        progress(event, 'importing', index + 1, selection.filePaths.length, `${path.basename(file)} 已加入素材库`, { sourceName: path.basename(file), thumbnail: item.thumb, reused: Boolean(item.summary) })
+      } catch (error) { errors.push(`${path.basename(file)}：${error.message}`) }
+    }
+    if (!project.shots.length && project.sources.length) project.aspect = inferAspect(project.sources)
+    await saveLibrary(library, workspace)
+    await save(project)
+    progress(event, 'selected', project.sources.length, project.sources.length, `素材已导入，${reused} 段复用缓存`)
+    return { project, errors, reused }
   }))
   ipcMain.handle('video:save', (_event, projectId, changes) => withErrors(async () => {
     const project = await load(projectId)
-    const previousRenderSettings = JSON.stringify([project.aspect, project.audioMode, project.musicPath, project.musicVolume])
+    const previousRenderSettings = JSON.stringify([project.aspect, project.audioMode, project.visualOverlays, project.audioClips, project.shots])
     if (typeof changes.name === 'string') project.name = changes.name.trim().slice(0, 80) || project.name
     if (typeof changes.brief === 'string') project.brief = changes.brief.trim().slice(0, 1500)
     if (changes.aspect === '16:9' || changes.aspect === '9:16') project.aspect = changes.aspect
     if (changes.audioMode === 'mute' || changes.audioMode === 'keep') project.audioMode = changes.audioMode
-    if (Number.isFinite(changes.musicVolume)) project.musicVolume = clamp(changes.musicVolume, 0, 1)
-    if (changes.musicPath === '') project.musicPath = ''
     if (Array.isArray(changes.sources)) {
       const states = new Map(changes.sources.map((source) => [source.id, source]))
       project.sources.forEach((source) => { if (states.has(source.id)) { source.enabled = states.get(source.id).enabled !== false; source.mustInclude = Boolean(states.get(source.id).mustInclude); if (typeof states.get(source.id).summary === 'string') source.summary = states.get(source.id).summary.slice(0, 4000) } })
     }
-    if (Array.isArray(changes.shots)) { project.shots = sanitizeShots(changes.shots, project.sources); project.version += 1; project.status = 'edited' }
-    else if (previousRenderSettings !== JSON.stringify([project.aspect, project.audioMode, project.musicPath, project.musicVolume])) { project.version += 1; project.status = 'edited' }
+    if (Array.isArray(changes.shots)) project.shots = sanitizeShots(changes.shots, project.sources)
+    if (Array.isArray(changes.visualOverlays)) project.visualOverlays = sanitizeVisuals(changes.visualOverlays, timelineDuration(project))
+    if (Array.isArray(changes.audioClips)) project.audioClips = sanitizeAudio(changes.audioClips, timelineDuration(project))
+    if (previousRenderSettings !== JSON.stringify([project.aspect, project.audioMode, project.visualOverlays, project.audioClips, project.shots])) { project.version += 1; project.status = 'edited' }
     await save(project)
     return { project }
   }))
@@ -177,13 +381,24 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
     const project = await load(projectId)
     const selection = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: '音频', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac'] }] })
     if (selection.canceled) return { project }
-    project.musicPath = selection.filePaths[0]
+    const chosen = selection.filePaths[0]
+    const raw = await command('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', chosen])
+    const musicDuration = Number(JSON.parse(raw).format?.duration)
+    if (!Number.isFinite(musicDuration) || musicDuration < 0.2) throw new Error('音频文件时长无效')
+    const audioId = id()
+    const audioFolder = path.join(path.dirname(project.__projectFile), 'audio')
+    await fs.mkdir(audioFolder, { recursive: true })
+    const musicPath = path.join(audioFolder, `${audioId}${path.extname(chosen).toLowerCase()}`)
+    await fs.copyFile(chosen, musicPath)
+    project.audioClips.push({ id: audioId, path: musicPath, name: path.basename(chosen), start: 0, trimStart: 0, duration: Math.min(musicDuration, timelineDuration(project)), volume: 0.25 })
     project.version += 1
+    project.status = 'edited'
     await save(project)
     return { project }
   }))
   ipcMain.handle('video:generate', (event, projectId) => withErrors(async () => {
     const project = await load(projectId)
+    const workspace = path.dirname(path.dirname(project.__projectFile))
     const sources = project.sources.filter((source) => source.enabled && source.duration > 0)
     if (!sources.length) throw new Error('请先选择可用的视频素材')
     if (active.has(projectId)) throw new Error('这个视频工程正在处理')
@@ -191,33 +406,53 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
     try {
       const settings = await getSettings()
       if (!settings.apiKey || !settings.baseUrl || !settings.visionModel || !settings.model) throw new Error('请先在设置中填写文字模型、视觉模型和 API Key；手动剪辑与导出仍可使用')
+      const library = await readLibrary(workspace)
       for (let index = 0; index < sources.length; index++) {
         const source = sources[index]
+        const cached = source.hash && library.items[source.hash]
+        if (!source.summary && cached?.summary) { source.summary = cached.summary; source.frames = cached.frames || []; source.frameInsights = cached.frameInsights || []; source.cached = true }
+        if (source.summary) progress(event, 'analyzing', index + 1, sources.length, `${source.name} 已复用分析缓存`, { kind: 'cache-hit', sourceName: source.name, thumbnail: source.thumb, insight: source.summary.split('\n')[0]?.slice(0, 110), reused: true })
         if (!source.summary) {
-          const folder = path.join(projectFolder(projectId), 'frames', source.id)
+          const folder = source.hash ? path.join(libraryFolder(workspace), source.hash, 'frames') : path.join(path.dirname(project.__projectFile), 'frames', source.id)
           await fs.mkdir(folder, { recursive: true })
           const batchId = id()
-          progress(event, 'extracting', 0, 1, `正在抽帧 ${source.name}`)
+          progress(event, 'extracting', index, sources.length, `正在以每 2 秒一帧扫描 ${source.name}`, { sourceName: source.name, thumbnail: source.thumb })
           await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', source.path, '-vf', 'fps=1/2:start_time=0:round=up,scale=640:-2', '-q:v', '5', '-start_number', '0', '-y', path.join(folder, `${batchId}-%04d.jpg`)])
           const frameFiles = (await fs.readdir(folder)).filter((file) => file.startsWith(`${batchId}-`) && file.endsWith('.jpg')).sort()
           if (!frameFiles.length) throw new Error(`${source.name} 没有可分析的画面`)
           source.frames = frameFiles.map((file, frameIndex) => ({ at: Math.min(frameIndex * 2, Math.max(0, source.duration - 0.05)), file: path.join(folder, file) }))
-          progress(event, 'extracting', 1, 1, `已抽帧 ${source.name}`)
-          source.thumb = `data:image/jpeg;base64,${(await fs.readFile(source.frames[0].file)).toString('base64')}`
+          source.frameInsights = []
+          progress(event, 'extracting', index + 1, sources.length, `${source.name} 已提取 ${source.frames.length} 帧`, { sourceName: source.name, thumbnail: source.thumb, frameCount: source.frames.length })
           const descriptions = []
           for (let offset = 0; offset < source.frames.length; offset += 8) {
             const group = source.frames.slice(offset, offset + 8)
-            const content = [{ type: 'text', text: `按时间描述这些来自同一视频的画面。时间戳：${group.map((frame) => frame.at.toFixed(1)).join('、')} 秒。只输出 {"summary":"可见内容和动作","bestMoment":"建议使用的画面及原因","quality":"画质问题或良好"}。` }]
-            for (const frame of group) content.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${(await fs.readFile(frame.file)).toString('base64')}` } })
+            const content = [{ type: 'text', text: `按顺序逐帧理解这些来自同一视频的画面。时间戳：${group.map((frame) => frame.at.toFixed(1)).join('、')} 秒。只依据可见内容，不猜测品牌、人物身份或活动。只输出 JSON：{"summary":"这段画面的客观概述","bestMoment":"建议使用的画面及原因","quality":"整体画质","frames":[{"scene":"该帧可见场景","action":"该帧可见动作","quality":"该帧画质","recommendation":"是否适合入片及原因"}]}。frames 数量与图片数量相同，顺序一一对应。` }]
+            const thumbnails = []
+            for (let groupIndex = 0; groupIndex < group.length; groupIndex++) {
+              const frame = group[groupIndex]
+              const thumbnail = `data:image/jpeg;base64,${(await fs.readFile(frame.file)).toString('base64')}`
+              thumbnails.push(thumbnail)
+              progress(event, 'analyzing', offset + groupIndex, source.frames.length, `正在识别 ${source.name} · ${frame.at.toFixed(0)} 秒`, { kind: 'frame-queued', sourceId: source.id, sourceHash: source.hash, sourceName: source.name, frameIndex: offset + groupIndex, frameAt: frame.at, frameCount: source.frames.length, thumbnail })
+              content.push({ type: 'image_url', image_url: { url: thumbnail } })
+            }
             const result = await askModel(settings, content, true)
             descriptions.push(`${group[0].at.toFixed(1)}-${group.at(-1).at.toFixed(1)}秒：${String(result.summary || '')}；推荐：${String(result.bestMoment || '')}；画质：${String(result.quality || '')}`)
+            for (let groupIndex = 0; groupIndex < group.length; groupIndex++) {
+              const frame = group[groupIndex]
+              const detail = Array.isArray(result.frames) && result.frames[groupIndex] && typeof result.frames[groupIndex] === 'object' ? result.frames[groupIndex] : null
+              const frameInsight = { at: frame.at, scene: String(detail?.scene || result.summary || '已识别画面').slice(0, 250), action: String(detail?.action || '').slice(0, 250), quality: String(detail?.quality || result.quality || '').slice(0, 120), recommendation: String(detail?.recommendation || result.bestMoment || '').slice(0, 250), scope: detail ? 'frame' : 'segment' }
+              source.frameInsights.push(frameInsight)
+              progress(event, 'analyzing', offset + groupIndex + 1, source.frames.length, `已识别 ${source.name} · ${frame.at.toFixed(0)} 秒`, { kind: 'frame-done', sourceId: source.id, sourceHash: source.hash, sourceName: source.name, frameIndex: offset + groupIndex, frameAt: frame.at, frameCount: source.frames.length, thumbnail: thumbnails[groupIndex], frameInsight })
+            }
           }
           source.summary = descriptions.join('\n')
+          if (cached) { cached.summary = source.summary; cached.frames = source.frames; cached.frameInsights = source.frameInsights; cached.updatedAt = new Date().toISOString(); await saveLibrary(library, workspace) }
           await save(project)
         }
-        progress(event, 'analyzing', index + 1, sources.length, `已分析 ${source.name}`)
+        progress(event, 'analyzing', index + 1, sources.length, `${source.name} 分析完成`, { sourceName: source.name, thumbnail: source.thumb, insight: source.summary.split('\n')[0]?.slice(0, 110), reused: Boolean(source.cached) })
       }
-      progress(event, 'planning', 0, 1, '正在规划分镜与建议时长')
+      progress(event, 'planning', 0, sources.length, '正在比较素材并规划分镜', { kind: 'planning-start' })
+      for (let index = 0; index < sources.length; index++) progress(event, 'planning', index + 1, sources.length, `已纳入 ${sources[index].name} 的画面理解`, { kind: 'planning-source', sourceName: sources[index].name, thumbnail: sources[index].thumb, insight: sources[index].summary.split('\n')[0]?.slice(0, 140) })
       const lockedShots = project.shots.filter((shot) => shot.locked)
       const planning = await askModel(settings, `你要在用户没有填写任何制作要求的情况下，依据素材内容自动完成宣传视频粗剪。先识别这些素材共同能表达的主题，再选出信息清晰、画面质量较好的自然片段，安排一个容易理解的开头、主体和结尾；素材不足时可以更短，不要为凑时长重复画面。只依据可见内容，不推断品牌、人物身份、活动性质或宣传承诺。画幅：${project.aspect}。素材：${JSON.stringify(sources.map((source) => ({ id: source.id, name: source.name, duration: source.duration, mustInclude: source.mustInclude, summary: source.summary })))}。已锁定镜头：${JSON.stringify(lockedShots)}。时长由有效内容决定，不设固定秒数，不强制用完素材。尽量使用 mustInclude 素材，避免重复已锁定区间。只返回 JSON：{"reason":"简短说明自动选择的主题与建议时长","shots":[{"sourceId":"素材id","start":0,"end":3.5,"role":"不超过12个汉字的镜头名称","reason":"选择原因","caption":"可选短字幕；没有确切依据时留空"}]}。每个片段必须在对应素材时长内。`, false)
       if (!Array.isArray(planning.shots) || !planning.shots.length) throw new Error('模型未给出可用分镜，请修改目标后重试')
@@ -227,70 +462,109 @@ function registerVideoHandlers({ app, ipcMain, dialog, getSettings }) {
         generated.push(sanitizeShots([{ sourceId: source.id, start: 0, end: Math.min(source.duration, 3), role: '用户必选素材', reason: '用户指定必须出现', caption: '' }], sources)[0])
       }
       project.shots = generated
+      let cursor = 0
+      project.visualOverlays = generated.flatMap((shot) => {
+        const start = cursor
+        cursor += shot.end - shot.start
+        return shot.caption.trim() ? [{ id: id(), type: 'text', text: shot.caption.trim(), start, end: cursor }] : []
+      })
       project.durationReason = String(planning.reason || '根据有效画面和叙事完整度规划').slice(0, 500)
       project.version += 1
       project.status = 'planned'
       await save(project)
+      generated.forEach((shot, index) => { const source = sources.find((item) => item.id === shot.sourceId); progress(event, 'planning', index + 1, generated.length, `已排定第 ${index + 1} 个镜头`, { kind: 'plan-shot', shotIndex: index, shotTotal: generated.length, shot: { id: shot.id, sourceName: source?.name || '', thumbnail: source?.thumb || '', start: shot.start, end: shot.end, role: shot.role, reason: shot.reason } }) })
+      progress(event, 'planning', generated.length, generated.length, `已规划 ${generated.length} 个镜头 · ${Math.round(timelineDuration(project))} 秒`, { kind: 'planning-done', insight: project.durationReason })
       return { project }
     } finally { active.delete(projectId) }
   }))
   ipcMain.handle('video:render', (event, projectId, overlays = []) => withErrors(async () => {
+    if (active.has(projectId)) throw new Error('这个视频工程正在处理')
     const project = await load(projectId)
-    return { project: await render(project, event, progress, overlays) }
+    active.set(projectId, true)
+    try { return { project: await render(project, path.dirname(project.__projectFile), event, progress, overlays) } }
+    finally { active.delete(projectId) }
   }))
   ipcMain.handle('video:export', (_event, projectId) => withErrors(async () => {
     const project = await load(projectId)
     if (project.previewVersion !== project.version) throw new Error('请先更新预览，再导出当前修改')
     const selected = await dialog.showSaveDialog({ defaultPath: `${project.name.replace(/[\\/:*?"<>|]/g, '-')}.mp4`, filters: [{ name: 'MP4 视频', extensions: ['mp4'] }] })
     if (selected.canceled || !selected.filePath) return {}
-    await fs.copyFile(path.join(projectFolder(projectId), 'preview.mp4'), selected.filePath)
+    await fs.copyFile(path.join(path.dirname(project.__projectFile), 'preview.mp4'), selected.filePath)
     return { savedPath: selected.filePath }
   }))
 }
 
-async function render(project, event, progress, overlays = []) {
+async function render(project, folder, event, progress, overlays = []) {
   if (!project.shots.length) throw new Error('没有可剪辑的镜头')
-  const folder = path.join(require('electron').app.getPath('userData'), 'video-workspace', project.id)
   const temp = path.join(folder, 'render-parts')
   await fs.mkdir(temp, { recursive: true })
   const sourceMap = new Map(project.sources.map((source) => [source.id, source]))
   const width = project.aspect === '9:16' ? 720 : 1280
   const height = project.aspect === '9:16' ? 1280 : 720
   const lines = []
-  const captionImages = new Map(Array.isArray(overlays) ? overlays.map((item) => [item.shotId, item.dataUrl]) : [])
+  const overlayImages = new Map(Array.isArray(overlays) ? overlays.map((item) => [item.id, item.dataUrl]) : [])
+  project.shots.forEach((shot, index) => { const source = sourceMap.get(shot.sourceId); progress(event, 'rendering', 0, project.shots.length, '正在准备剪辑序列', { kind: 'plan-shot', shotIndex: index, shotTotal: project.shots.length, shot: { id: shot.id, sourceName: source?.name || '', thumbnail: source?.thumb || '', start: shot.start, end: shot.end, role: shot.role, reason: shot.reason } }) })
   for (let index = 0; index < project.shots.length; index++) {
     const shot = project.shots[index]
     const source = sourceMap.get(shot.sourceId)
     if (!source) throw new Error('分镜引用了已丢失的素材')
     const duration = shot.end - shot.start
     const output = path.join(temp, `${String(index).padStart(3, '0')}.mp4`)
+    progress(event, 'rendering', index, project.shots.length, `正在裁剪第 ${index + 1} 个镜头`, { kind: 'render-active', shotIndex: index, shotTotal: project.shots.length })
     const frameFilter = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}:(in_w-out_w)*${clamp(shot.cropX ?? 0.5, 0, 1)}:(in_h-out_h)*${clamp(shot.cropY ?? 0.5, 0, 1)},fps=30,format=yuv420p`
     const args = ['-hide_banner', '-loglevel', 'error', '-ss', String(shot.start), '-i', source.path]
     const useOriginal = source.hasAudio && project.audioMode === 'keep'
     if (!useOriginal) args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000')
-    const overlay = captionImages.get(shot.id)
-    if (shot.caption.trim() && overlay) {
-      if (typeof overlay !== 'string' || !overlay.startsWith('data:image/png;base64,') || overlay.length > 5_000_000) throw new Error('字幕图片格式无效')
-      const overlayFile = path.join(temp, `${String(index).padStart(3, '0')}-caption.png`)
-      await fs.writeFile(overlayFile, Buffer.from(overlay.slice('data:image/png;base64,'.length), 'base64'))
-      args.push('-loop', '1', '-i', overlayFile)
-      const overlayInput = useOriginal ? 1 : 2
-      args.push('-filter_complex', `[0:v]${frameFilter}[base];[base][${overlayInput}:v]overlay=0:0:shortest=1,format=yuv420p[v]`, '-map', '[v]')
-    } else args.push('-vf', frameFilter, '-map', '0:v:0')
-    args.push('-t', String(duration), '-map', useOriginal ? '0:a:0' : '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '128k', '-y', output)
+    args.push('-vf', frameFilter, '-map', '0:v:0')
+    args.push('-t', String(duration), '-map', useOriginal ? '0:a:0' : '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-c:a', 'aac', '-af', `volume=${clamp(shot.sourceVolume ?? 1, 0, 2)}`, '-ar', '48000', '-ac', '2', '-b:a', '128k', '-y', output)
     await command('ffmpeg', args)
     lines.push(`file '${output.replace(/'/g, "'\\''")}'`)
-    progress(event, 'rendering', index + 1, project.shots.length, `正在剪辑第 ${index + 1} 个镜头`)
+    progress(event, 'rendering', index + 1, project.shots.length, `第 ${index + 1} 个镜头已剪好`, { kind: 'render-shot', shotIndex: index, shotTotal: project.shots.length })
   }
   const list = path.join(temp, 'clips.txt')
   await fs.writeFile(list, lines.join('\n'))
   const combined = path.join(temp, 'combined.mp4')
+  progress(event, 'compositing', 0, 1, '正在按分镜顺序拼接画面', { kind: 'compositing' })
   await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-y', combined])
+  const total = timelineDuration(project)
+  const visuals = (project.visualOverlays || []).filter((item) => item.text.trim() && overlayImages.has(item.id))
+  const audio = (project.audioClips || []).filter((item) => item.start < total && item.duration > 0.2)
   const preview = path.join(folder, 'preview.mp4')
-  if (project.musicPath) {
-    await fs.access(project.musicPath)
-    await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', combined, '-stream_loop', '-1', '-i', project.musicPath, '-filter_complex', `[0:a]volume=${project.audioMode === 'keep' ? 0.75 : 0}[base];[1:a]volume=${clamp(project.musicVolume ?? 0.25, 0, 1)}[music];[base][music]amix=inputs=2:duration=first:dropout_transition=0[a]`, '-map', '0:v:0', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-t', String(project.shots.reduce((sum, shot) => sum + shot.end - shot.start, 0)), '-y', preview])
-  } else await fs.copyFile(combined, preview)
+  const pending = path.join(temp, 'preview-pending.mp4')
+  if (visuals.length || audio.length) {
+    const args = ['-hide_banner', '-loglevel', 'error', '-i', combined]
+    const filters = []
+    let inputIndex = 1
+    let videoLabel = '0:v'
+    for (let index = 0; index < visuals.length; index++) {
+      const item = visuals[index]
+      const data = overlayImages.get(item.id)
+      if (typeof data !== 'string' || !data.startsWith('data:image/png;base64,') || data.length > 5_000_000) throw new Error('文字轨道图片格式无效')
+      const overlayFile = path.join(temp, `visual-${index}.png`)
+      await fs.writeFile(overlayFile, Buffer.from(data.slice('data:image/png;base64,'.length), 'base64'))
+      args.push('-loop', '1', '-i', overlayFile)
+      const next = `v${index}`
+      filters.push(`[${videoLabel}][${inputIndex}:v]overlay=0:0:enable='between(t,${item.start},${item.end})'[${next}]`)
+      videoLabel = next
+      inputIndex += 1
+    }
+    const audioLabels = ['[0:a]']
+    for (let index = 0; index < audio.length; index++) {
+      const item = audio[index]
+      await fs.access(item.path)
+      args.push('-i', item.path)
+      const next = `a${index}`
+      const available = Math.min(item.duration, Math.max(0, total - item.start))
+      filters.push(`[${inputIndex}:a]atrim=start=${item.trimStart}:duration=${available},asetpts=PTS-STARTPTS,volume=${clamp(item.volume, 0, 1)},adelay=${Math.round(item.start * 1000)}:all=1[${next}]`)
+      audioLabels.push(`[${next}]`)
+      inputIndex += 1
+    }
+    if (audio.length) filters.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=first:dropout_transition=0[aout]`)
+    args.push('-filter_complex', filters.join(';'), '-map', visuals.length ? `[${videoLabel}]` : '0:v:0', '-map', audio.length ? '[aout]' : '0:a:0', '-c:v', visuals.length ? 'libx264' : 'copy', ...(visuals.length ? ['-preset', 'veryfast', '-crf', '24'] : []), '-c:a', audio.length ? 'aac' : 'copy', '-b:a', '160k', '-t', String(total), '-y', pending)
+    progress(event, 'compositing', 0, 1, '正在合成视觉与音频轨道', { kind: 'mixing' })
+    await command('ffmpeg', args)
+  } else await fs.copyFile(combined, pending)
+  await fs.rename(pending, preview)
   project.previewVersion = project.version
   project.status = 'ready'
   project.updatedAt = new Date().toISOString()
