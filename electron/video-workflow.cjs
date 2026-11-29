@@ -3,6 +3,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs/promises')
 const fsSync = require('node:fs')
 const path = require('node:path')
+const os = require('node:os')
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv'])
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number(n) || 0))
@@ -126,6 +127,29 @@ function sanitizeAudio(items, duration) {
 }
 
 function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings }) {
+  async function previewVideoFile(file) {
+    const name = path.basename(file)
+    const stat = await fs.stat(file)
+    const size = stat.size
+    if (!VIDEO_EXTENSIONS.has(path.extname(file).toLowerCase())) return { path: file, name, size, error: '不支持的视频格式' }
+    let folder
+    try {
+      const library = await readLibrary()
+      let cacheHit = false
+      if (Object.values(library.items || {}).some((item) => item.summary)) {
+        const cachedPath = library.paths[file]
+        const hash = cachedPath?.size === size && cachedPath?.mtimeMs === stat.mtimeMs ? cachedPath.hash : await fingerprint(file)
+        const cached = library.items[hash]
+        if (cached?.summary) cacheHit = await fs.access(cached.path).then(() => true, () => false)
+      }
+      const metadata = await probe(file)
+      folder = await fs.mkdtemp(path.join(os.tmpdir(), 'xhs-video-preview-'))
+      const frame = path.join(folder, 'frame.jpg')
+      await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', '-y', frame])
+      return { path: file, name, size, duration: metadata.duration, width: metadata.width, height: metadata.height, thumb: await imageData(frame), cacheHit }
+    } catch (error) { return { path: file, name, size, error: error.message } }
+    finally { if (folder) await fs.rm(folder, { recursive: true, force: true }) }
+  }
   const root = () => {
     const selected = getProjectRoot()
     if (!selected) throw new Error('请先选择或创建项目')
@@ -315,19 +339,29 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     await save(project)
     return { project }
   }))
-  ipcMain.handle('video:select', (event, projectId) => withErrors(async () => {
+  ipcMain.handle('video:choose', () => withErrors(async () => {
+    const selection = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: '视频', extensions: [...VIDEO_EXTENSIONS].map((ext) => ext.slice(1)) }] })
+    if (selection.canceled) return { files: [] }
+    return { files: await Promise.all(selection.filePaths.map(previewVideoFile)) }
+  }))
+  ipcMain.handle('video:preview-files', (_event, paths) => withErrors(async () => {
+    if (!Array.isArray(paths) || paths.some((file) => typeof file !== 'string')) throw new Error('无效的视频文件')
+    return { files: await Promise.all([...new Set(paths)].map(previewVideoFile)) }
+  }))
+  async function importVideoFiles(event, projectId, filePaths) {
     const project = await load(projectId)
     const workspace = path.dirname(path.dirname(project.__projectFile))
-    const selection = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: '视频', extensions: [...VIDEO_EXTENSIONS].map((ext) => ext.slice(1)) }] })
-    if (selection.canceled) return { project }
+    if (!Array.isArray(filePaths) || !filePaths.length) return { project }
+    if (filePaths.some((file) => typeof file !== 'string' || !VIDEO_EXTENSIONS.has(path.extname(file).toLowerCase()))) throw new Error('请选择支持的视频文件')
+    const uniquePaths = [...new Set(filePaths)]
     const existing = new Set(project.sources.map((source) => source.hash))
     const library = await readLibrary(workspace)
     const errors = []
     let reused = 0
-    for (let index = 0; index < selection.filePaths.length; index++) {
-      const file = selection.filePaths[index]
+    for (let index = 0; index < uniquePaths.length; index++) {
+      const file = uniquePaths[index]
       try {
-        progress(event, 'importing', index, selection.filePaths.length, `正在整理 ${path.basename(file)}`)
+        progress(event, 'importing', index, uniquePaths.length, `正在整理 ${path.basename(file)}`)
         const stat = await fs.stat(file)
         const cachedPath = library.paths[file]
         const hash = cachedPath?.size === stat.size && cachedPath?.mtimeMs === stat.mtimeMs ? cachedPath.hash : await fingerprint(file)
@@ -350,7 +384,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
         library.paths[file] = { hash, size: stat.size, mtimeMs: stat.mtimeMs }
         project.sources.push(materialSource(item, path.basename(file)))
         existing.add(hash)
-        progress(event, 'importing', index + 1, selection.filePaths.length, `${path.basename(file)} 已加入素材库`, { sourceName: path.basename(file), thumbnail: item.thumb, reused: Boolean(item.summary) })
+        progress(event, 'importing', index + 1, uniquePaths.length, `${path.basename(file)} 已加入素材库`, { sourceName: path.basename(file), thumbnail: item.thumb, reused: Boolean(item.summary) })
       } catch (error) { errors.push(`${path.basename(file)}：${error.message}`) }
     }
     if (!project.shots.length && project.sources.length) project.aspect = inferAspect(project.sources)
@@ -358,6 +392,11 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     await save(project)
     progress(event, 'selected', project.sources.length, project.sources.length, `素材已导入，${reused} 段复用缓存`)
     return { project, errors, reused }
+  }
+  ipcMain.handle('video:import', (event, projectId, filePaths) => withErrors(() => importVideoFiles(event, projectId, filePaths)))
+  ipcMain.handle('video:select', (event, projectId) => withErrors(async () => {
+    const selection = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: '视频', extensions: [...VIDEO_EXTENSIONS].map((ext) => ext.slice(1)) }] })
+    return importVideoFiles(event, projectId, selection.canceled ? [] : selection.filePaths)
   }))
   ipcMain.handle('video:save', (_event, projectId, changes) => withErrors(async () => {
     const project = await load(projectId)

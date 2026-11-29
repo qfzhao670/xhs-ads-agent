@@ -56,11 +56,28 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
       return result
     }
 
+    const chosen = (await call('video:choose')).files
+    assert.deepEqual(chosen.map((file) => file.path), [source])
+    assert.ok(chosen[0].thumb.startsWith('data:image/jpeg;base64,'))
+    assert.ok(chosen[0].duration >= 3.9)
+    const dropped = (await call('video:preview-files', [source])).files
+    assert.ok(dropped[0].thumb.startsWith('data:image/jpeg;base64,'))
+    assert.equal(dropped[0].cacheHit, false)
+    assert.equal(visionCalls, 0)
+    assert.equal(planningCalls, 0)
+    assert.deepEqual((await call('video:list')).projects, [])
     const first = (await call('video:create')).project
-    await call('video:select', first.id)
+    const staged = await call('video:import', first.id, chosen.map((file) => file.path))
+    assert.equal(staged.project.sources.length, 1)
+    assert.equal(visionCalls, 0)
+    assert.equal(planningCalls, 0)
     await call('video:generate', first.id)
     assert.equal(visionCalls, 1)
     assert.equal(planningCalls, 1)
+    assert.equal((await call('video:preview-files', [source])).files[0].cacheHit, true)
+    const copiedSource = path.join(root, 'sample-copy.mp4')
+    await fs.copyFile(source, copiedSource)
+    assert.equal((await call('video:preview-files', [copiedSource])).files[0].cacheHit, true)
     assert.ok(events.some((item) => item.kind === 'frame-queued'))
     assert.ok(events.some((item) => item.kind === 'frame-done' && item.frameInsight.scene.includes('彩色测试画面')))
     assert.ok(events.some((item) => item.kind === 'plan-shot' && item.shot.role === '开场'))

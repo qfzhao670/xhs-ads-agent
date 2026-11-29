@@ -56,6 +56,55 @@
 .video-card-arrow{flex:none;color:#7387a6;font-size:10px;white-space:nowrap}
 .video-material-grid button:hover .video-card-arrow{color:var(--accent)}
 .video-cache-backdrop{position:fixed;z-index:80;inset:0;display:grid;place-items:center;padding:22px;background:#0b1522b8;backdrop-filter:blur(5px)}
+
+
+.video-upload-dialog{display:flex;flex-direction:column;width:min(900px,100%);height:min(700px,calc(100vh - 48px));overflow:hidden;border:1px solid #d7deea;border-radius:18px;background:#fff;box-shadow:0 34px 100px #07122177}
+.video-upload-header{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;padding:25px 32px 20px;border-bottom:1px solid #e8ecf2}
+.video-upload-step{display:flex;align-items:center;gap:12px;color:#657898;font-size:11px;font-weight:700}
+.video-upload-step b{color:#385de6;font-size:10px;font-variant-numeric:tabular-nums}
+.video-upload-header h2{margin:7px 0 5px;font-size:23px;font-weight:750;letter-spacing:-.04em;line-height:1.3}
+.video-upload-header p{color:#748096;font-size:12px;line-height:1.6}
+.video-upload-body{display:flex;flex:1;flex-direction:column;min-height:0;padding:20px 32px;background:#fafbfe}
+.video-upload-drop{flex:1;min-height:0;overflow:auto;border:1.5px dashed #b9c6df;border-radius:12px;background:#f7f9fd;transition:border-color .18s,background .18s}
+.video-upload-drop.dragging{border-color:#4265df;background:#eaf0ff}
+.video-upload-empty{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;min-height:100%;padding:36px;color:#8795a9;text-align:center}
+.video-upload-drop-icon{display:grid;place-items:center;width:62px;height:62px;margin-bottom:9px;border-radius:16px;background:#e8efff;color:#385de6}
+.video-upload-empty strong{color:#26354f;font-size:17px;font-weight:730}
+.video-upload-empty>span:not(.video-upload-drop-icon){font-size:12px}
+.video-upload-empty .video-button{height:38px;margin:8px 0 1px;padding:0 16px;border-color:#c5d1e9;color:#385de6}
+.video-upload-empty small{color:#9aa6b8;font-size:10px;letter-spacing:.03em}
+.video-upload-drop.has-files{padding:17px}
+.video-upload-drop-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:15px;color:#6e7d94;font-size:11px}
+.video-upload-drop-heading>div{display:flex;align-items:center;gap:5px}
+.video-upload-drop-heading svg{margin-right:3px;color:#4b69bc}
+.video-upload-drop-heading button{padding:2px 0;border:0;background:none;color:#385de6;font-size:11px;font-weight:700}
+.video-upload-drop-heading button:hover{text-decoration:underline}
+.video-upload-drop-heading small{color:#8c9bb2;font-size:10px}
+.video-upload-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-content:start;gap:12px}
+.video-upload-card{min-width:0;overflow:hidden;border:1px solid #dfe5ee;border-radius:8px;background:#fff;box-shadow:0 2px 9px #2435540a;transition:border-color .18s,box-shadow .18s}
+.video-upload-card:hover{border-color:#9fb0d5;box-shadow:0 8px 22px #24355417}
+.video-upload-card.invalid{border-color:#e5adb5}
+.video-upload-frame{position:relative;display:grid;place-items:center;aspect-ratio:16/9;overflow:hidden;background:#1b2534;color:#a6b4cb}
+.video-upload-frame img{width:100%;height:100%;object-fit:cover}
+.video-upload-frame:after{position:absolute;inset:50% 0 0;content:'';background:linear-gradient(transparent,#0b132288);pointer-events:none}
+.video-upload-cached{position:absolute;z-index:2;top:7px;left:7px;padding:4px 6px;border:1px solid #c3efdd;border-radius:4px;background:#dcfff0;color:#116b4d;font-size:9px;font-weight:800;line-height:1}
+.video-upload-index,.video-upload-duration{position:absolute;z-index:1;bottom:7px;color:#fff;font-size:9px;font-weight:700;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #0009}
+.video-upload-index{left:8px;letter-spacing:.06em}
+.video-upload-duration{right:8px;padding:2px 4px;border-radius:3px;background:#111c2abb}
+.video-upload-frame button{position:absolute;z-index:2;top:6px;right:6px;display:grid;place-items:center;width:25px;height:25px;padding:0;border:1px solid #ffffff99;border-radius:6px;background:#172134bc;color:#fff;backdrop-filter:blur(5px)}
+.video-upload-frame button:hover{border-color:#fff;background:#c53e51}
+.video-upload-info{display:flex;flex-direction:column;gap:4px;min-width:0;padding:8px 9px 10px}
+.video-upload-info strong{overflow:hidden;color:#26354c;font-size:11px;font-weight:700;text-overflow:ellipsis;white-space:nowrap}
+.video-upload-info small{overflow:hidden;color:#8995a7;font-size:9px;text-overflow:ellipsis;white-space:nowrap}
+.video-upload-card.invalid .video-upload-info small{color:#ba4a59}
+.video-upload-add{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;min-height:140px;border:1px dashed #bbc9df;border-radius:8px;background:#fff;color:#5671af;font-size:11px;font-weight:700}
+.video-upload-add:hover{border-color:#385de6;background:#f0f4ff}
+.video-upload-footer{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:15px 32px;border-top:1px solid #e8ecf2;background:#fff}
+.video-upload-footer>span{color:#8792a5;font-size:11px}
+.video-upload-footer>div{display:flex;gap:9px;flex:none}
+.video-upload-footer .video-button.primary{height:38px;padding:0 17px}
+@media(max-width:760px){.video-upload-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.video-upload-header,.video-upload-body,.video-upload-footer{padding-left:20px;padding-right:20px}}
+@media(max-width:580px){.video-upload-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.video-upload-drop.has-files{padding:12px}.video-upload-footer{align-items:stretch;flex-direction:column}.video-upload-footer>div{justify-content:flex-end}}
 .video-cache-dialog{display:flex;flex-direction:column;width:min(980px,100%);max-height:min(860px,calc(100vh - 44px));overflow:hidden;border:1px solid #dbe3f0;border-radius:15px;background:#f8fafc;box-shadow:0 30px 90px #07122166}
 .video-cache-dialog>header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:23px 27px 19px;border-bottom:1px solid #dfe5ee;background:#fff}
 .video-cache-dialog>header small,.video-cache-summary small,.video-cache-frame-head small{color:#5470af;font-size:10px;font-weight:800;letter-spacing:.13em}

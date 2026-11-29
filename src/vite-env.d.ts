@@ -14,6 +14,9 @@ interface Window {
     createVideoProject(): Promise<VideoResult>
     getVideoProject(id: string): Promise<VideoResult>
     selectVideoFiles(id: string): Promise<VideoResult>
+    chooseVideoFiles(): Promise<VideoResult>
+    previewVideoFiles(paths: string[]): Promise<VideoResult>
+    importVideoFiles(id: string, paths: string[]): Promise<VideoResult>
     listVideoMaterials(): Promise<VideoResult>
     getVideoMaterialDetail(hash: string, offset?: number): Promise<VideoResult>
     deleteVideoMaterial(hash: string): Promise<VideoResult>
@@ -88,7 +91,7 @@ type VideoFrameInsight = { at: number; scene: string; action: string; quality: s
 type VideoCachedFrame = { at: number; thumbnail: string; insight: VideoFrameInsight | null }
 type VideoMaterial = { hash: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; summary: string; thumb: string; frameCount: number; updatedAt: string }
 type VideoProject = { id: string; name: string; brief: string; aspect: '16:9' | '9:16'; audioMode?: 'mute' | 'keep'; sources: VideoSource[]; shots: VideoShot[]; visualOverlays: VideoVisualOverlay[]; audioClips: VideoAudioClip[]; durationReason?: string; status: string; updatedAt: string; previewVersion: number; version: number }
-type VideoResult = { ok: boolean; error?: string; project?: VideoProject; projects?: Array<{ id: string; name: string; updatedAt: string; duration: number }>; materials?: VideoMaterial[]; material?: VideoMaterial; frames?: VideoCachedFrame[]; nextOffset?: number; deletedId?: string; deletedHash?: string; detachedProjects?: number; errors?: string[]; reused?: number; savedPath?: string }
+type VideoResult = { ok: boolean; error?: string; project?: VideoProject; projects?: Array<{ id: string; name: string; updatedAt: string; duration: number }>; materials?: VideoMaterial[]; material?: VideoMaterial; frames?: VideoCachedFrame[]; nextOffset?: number; deletedId?: string; deletedHash?: string; detachedProjects?: number; errors?: string[]; reused?: number; savedPath?: string; files?: Array<{ path: string; name: string; size: number; duration?: number; width?: number; height?: number; thumb?: string; cacheHit?: boolean; error?: string; loading?: boolean }> }
 type VideoProgressShot = { id: string; sourceName: string; thumbnail: string; start: number; end: number; role: string; reason: string }
 type VideoProgress = { phase: string; kind?: string; current: number; total: number; label: string; sourceId?: string; sourceName?: string; sourceHash?: string; thumbnail?: string; insight?: string; frameCount?: number; frameIndex?: number; frameAt?: number; frameInsight?: VideoFrameInsight; shotIndex?: number; shotTotal?: number; shot?: VideoProgressShot; reused?: boolean }
 type BatchAssetKind = AssetKind
