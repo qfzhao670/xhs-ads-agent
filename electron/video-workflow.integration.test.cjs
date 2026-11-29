@@ -28,7 +28,9 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     let visionCalls = 0
     let planningCalls = 0
     global.fetch = async (_url, options) => {
-      const content = JSON.parse(options.body).messages[1].content
+      const request = JSON.parse(options.body)
+      assert.equal(request.enable_thinking, false)
+      const content = request.messages[1].content
       let answer
       if (Array.isArray(content)) { visionCalls += 1; answer = { frames: content.filter((part) => part.type === 'image_url').map((_, index) => ({ scene: `第${index + 1}帧彩色测试画面`, action: '色块变化', quality: '清晰', recommendation: '适合入片' })), summary: '彩色测试画面', bestMoment: '画面清晰', quality: '良好' } }
       else {

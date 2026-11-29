@@ -93,7 +93,7 @@ async function askModel(settings, content, vision = false, onDelta) {
     response = await fetch(endpoint, {
       method: 'POST', signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
-      body: JSON.stringify({ model, temperature: 0.2, response_format: { type: 'json_object' }, ...(onDelta ? { stream: true } : {}), messages: [
+      body: JSON.stringify({ model, temperature: 0.2, response_format: { type: 'json_object' }, enable_thinking: false, ...(onDelta ? { stream: true } : {}), messages: [
         { role: 'system', content: '你是宣传视频剪辑助手。只输出合法 JSON。只能依据用户本次输入和提供的视频帧，不编造人物身份、地点、承诺或事实。' },
         { role: 'user', content },
       ] }),
