@@ -30,13 +30,18 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     global.fetch = async (_url, options) => {
       const content = JSON.parse(options.body).messages[1].content
       let answer
-      if (Array.isArray(content)) { visionCalls += 1; answer = { summary: '彩色测试画面', bestMoment: '画面清晰', quality: '良好', frames: content.filter((part) => part.type === 'image_url').map((_, index) => ({ scene: `第${index + 1}帧彩色测试画面`, action: '色块变化', quality: '清晰', recommendation: '适合入片' })) } }
+      if (Array.isArray(content)) { visionCalls += 1; answer = { frames: content.filter((part) => part.type === 'image_url').map((_, index) => ({ scene: `第${index + 1}帧彩色测试画面`, action: '色块变化', quality: '清晰', recommendation: '适合入片' })), summary: '彩色测试画面', bestMoment: '画面清晰', quality: '良好' } }
       else {
         planningCalls += 1
         const sources = JSON.parse(content.match(/素材：(\[[\s\S]*?\])。已锁定镜头：/)[1])
-        answer = { reason: '按可用画面规划 2 秒', shots: [{ sourceId: sources[0].id, start: 0, end: 2, role: '开场', reason: '画面清晰', caption: '测试字幕' }] }
+        answer = { shots: [{ sourceId: sources[0].id, start: 0, end: 2, role: '开场', reason: '画面清晰', caption: '测试字幕' }], reason: '按可用画面规划 2 秒' }
       }
-      return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }) }
+      const serialized = JSON.stringify(answer)
+      if (JSON.parse(options.body).stream) {
+        const pieces = serialized.match(/.{1,17}/gu) || []
+        return { ok: true, headers: { get: () => 'text/event-stream' }, body: new ReadableStream({ start(controller) { for (const piece of pieces) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`)); controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n')); controller.close() } }) }
+      }
+      return { ok: true, json: async () => ({ choices: [{ message: { content: serialized } }] }) }
     }
 
     const handlers = {}
@@ -79,7 +84,12 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     await fs.copyFile(source, copiedSource)
     assert.equal((await call('video:preview-files', [copiedSource])).files[0].cacheHit, true)
     assert.ok(events.some((item) => item.kind === 'frame-queued'))
+    assert.ok(events.some((item) => item.kind === 'frame-stream' && item.frameIndex === 0 && item.frameInsight.scene.includes('彩色测试画面')))
     assert.ok(events.some((item) => item.kind === 'frame-done' && item.frameInsight.scene.includes('彩色测试画面')))
+    assert.ok(events.some((item) => item.kind === 'shot-stream' && item.shotDraft.role.includes('开场')))
+    assert.ok(events.some((item) => item.kind === 'planning-stream' && item.insight.includes('规划')))
+    assert.ok(events.some((item) => item.kind === 'source-ready'))
+    assert.ok(events.some((item) => item.kind === 'source-complete'))
     assert.ok(events.some((item) => item.kind === 'plan-shot' && item.shot.role === '开场'))
     const cache = (await call('video:library')).materials[0]
     assert.equal(cache.frameCount, 2)
@@ -97,6 +107,8 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     const planned = (await call('video:generate', second.id)).project
     assert.equal(visionCalls, 1)
     assert.equal(planningCalls, 2)
+    assert.ok(events.some((item) => item.kind === 'cache-hit' && item.sourceId === imported.sources[0].id))
+    assert.ok(events.some((item) => item.kind === 'source-complete' && item.sourceId === imported.sources[0].id && item.reused))
     assert.equal(planned.visualOverlays.length, 1)
 
     selectedFile = audio

@@ -39,7 +39,49 @@ function jsonFromModel(text) {
   }
 }
 
-async function askModel(settings, content, vision = false) {
+function partialJsonString(text, key) {
+  const match = new RegExp(`"${key}"\\s*:\\s*"`).exec(text)
+  if (!match) return ''
+  const raw = text.slice(match.index + match[0].length)
+  let value = ''
+  let escaped = false
+  for (const char of raw) {
+    if (escaped) { value += char === 'n' ? '\n' : char; escaped = false; continue }
+    if (char === '\\') { escaped = true; continue }
+    if (char === '"') break
+    value += char
+  }
+  return value
+}
+
+function partialJsonArrayObjects(text, key) {
+  const match = new RegExp(`"${key}"\\s*:\\s*\\[`).exec(text)
+  if (!match) return []
+  const objects = []
+  let start = -1
+  let depth = 0
+  let quoted = false
+  let escaped = false
+  for (let index = match.index + match[0].length; index < text.length; index++) {
+    const char = text[index]
+    if (quoted) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') quoted = false
+      continue
+    }
+    if (char === '"') { quoted = true; continue }
+    if (char === '{') { if (depth === 0) start = index; depth++ }
+    else if (char === '}') {
+      depth--
+      if (depth === 0 && start >= 0) { objects.push({ raw: text.slice(start, index + 1), complete: true }); start = -1 }
+    } else if (char === ']' && depth === 0) break
+  }
+  if (depth > 0 && start >= 0) objects.push({ raw: text.slice(start), complete: false })
+  return objects
+}
+
+async function askModel(settings, content, vision = false, onDelta) {
   const model = vision ? settings.visionModel : settings.model
   if (!settings.apiKey || !settings.baseUrl || !model) throw new Error(`请先在设置中配置${vision ? '视觉模型' : '文字模型'}与 API Key`)
   let endpoint = settings.baseUrl.replace(/\/+$/, '')
@@ -51,16 +93,42 @@ async function askModel(settings, content, vision = false) {
     response = await fetch(endpoint, {
       method: 'POST', signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
-      body: JSON.stringify({ model, temperature: 0.2, response_format: { type: 'json_object' }, messages: [
+      body: JSON.stringify({ model, temperature: 0.2, response_format: { type: 'json_object' }, ...(onDelta ? { stream: true } : {}), messages: [
         { role: 'system', content: '你是宣传视频剪辑助手。只输出合法 JSON。只能依据用户本次输入和提供的视频帧，不编造人物身份、地点、承诺或事实。' },
         { role: 'user', content },
       ] }),
     })
-  } catch (error) { throw new Error(error.name === 'AbortError' ? '模型响应超时' : `模型连接失败：${error.message}`) }
+  } catch (error) { clearTimeout(timer); throw new Error(error.name === 'AbortError' ? '模型响应超时' : `模型连接失败：${error.message}`) }
+  try {
+    if (!response.ok && onDelta && [400, 404, 422].includes(response.status)) return askModel(settings, content, vision)
+    if (!response.ok) throw new Error(`模型返回 ${response.status}：${(await response.text()).slice(0, 250)}`)
+    if (onDelta && response.body?.getReader && response.headers?.get('content-type')?.includes('text/event-stream')) {
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let pending = ''
+      let streamed = ''
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        pending += decoder.decode(value, { stream: true })
+        const lines = pending.split(/\r?\n/)
+        pending = lines.pop() || ''
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue
+          const data = line.slice(5).trim()
+          if (!data || data === '[DONE]') continue
+          const packet = JSON.parse(data)
+          const delta = packet.choices?.[0]?.delta?.content
+          const chunk = Array.isArray(delta) ? delta.map((part) => part.text || '').join('') : delta
+          if (typeof chunk === 'string' && chunk) { streamed += chunk; onDelta(chunk, streamed) }
+        }
+      }
+      return jsonFromModel(streamed)
+    }
+    const contentResult = (await response.json()).choices?.[0]?.message?.content
+    return jsonFromModel(Array.isArray(contentResult) ? contentResult.map((part) => part.text || '').join('') : contentResult)
+  } catch (error) { if (error.name === 'AbortError') throw new Error('模型响应超时'); throw error }
   finally { clearTimeout(timer) }
-  if (!response.ok) throw new Error(`模型返回 ${response.status}：${(await response.text()).slice(0, 250)}`)
-  const contentResult = (await response.json()).choices?.[0]?.message?.content
-  return jsonFromModel(Array.isArray(contentResult) ? contentResult.map((part) => part.text || '').join('') : contentResult)
 }
 
 async function probe(file) {
@@ -446,12 +514,21 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
       const settings = await getSettings()
       if (!settings.apiKey || !settings.baseUrl || !settings.visionModel || !settings.model) throw new Error('请先在设置中填写文字模型、视觉模型和 API Key；手动剪辑与导出仍可使用')
       const library = await readLibrary(workspace)
+      sources.forEach((source, index) => {
+        const cached = source.hash && library.items[source.hash]
+        progress(event, 'analyzing', 0, sources.length, `${source.name} 等待分析`, {
+          kind: 'source-ready', sourceId: source.id, sourceName: source.name, sourceIndex: index,
+          sourceTotal: sources.length, sourceDuration: source.duration, thumbnail: source.thumb,
+          reused: Boolean(source.summary || cached?.summary),
+        })
+      })
       for (let index = 0; index < sources.length; index++) {
         const source = sources[index]
         const cached = source.hash && library.items[source.hash]
         if (!source.summary && cached?.summary) { source.summary = cached.summary; source.frames = cached.frames || []; source.frameInsights = cached.frameInsights || []; source.cached = true }
-        if (source.summary) progress(event, 'analyzing', index + 1, sources.length, `${source.name} 已复用分析缓存`, { kind: 'cache-hit', sourceName: source.name, thumbnail: source.thumb, insight: source.summary.split('\n')[0]?.slice(0, 110), reused: true })
+        if (source.summary) progress(event, 'analyzing', index + 1, sources.length, `${source.name} 已命中缓存，分析完成`, { kind: 'cache-hit', sourceId: source.id, sourceName: source.name, sourceIndex: index, sourceTotal: sources.length, thumbnail: source.thumb, insight: source.summary.split('\n')[0]?.slice(0, 110), reused: true })
         if (!source.summary) {
+          progress(event, 'analyzing', index, sources.length, `正在分析 ${source.name}`, { kind: 'source-start', sourceId: source.id, sourceName: source.name, sourceIndex: index, sourceTotal: sources.length, thumbnail: source.thumb })
           const folder = source.hash ? path.join(libraryFolder(workspace), source.hash, 'frames') : path.join(path.dirname(project.__projectFile), 'frames', source.id)
           await fs.mkdir(folder, { recursive: true })
           const batchId = id()
@@ -465,7 +542,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
           const descriptions = []
           for (let offset = 0; offset < source.frames.length; offset += 8) {
             const group = source.frames.slice(offset, offset + 8)
-            const content = [{ type: 'text', text: `按顺序逐帧理解这些来自同一视频的画面。时间戳：${group.map((frame) => frame.at.toFixed(1)).join('、')} 秒。只依据可见内容，不猜测品牌、人物身份或活动。只输出 JSON：{"summary":"这段画面的客观概述","bestMoment":"建议使用的画面及原因","quality":"整体画质","frames":[{"scene":"该帧可见场景","action":"该帧可见动作","quality":"该帧画质","recommendation":"是否适合入片及原因"}]}。frames 数量与图片数量相同，顺序一一对应。` }]
+            const content = [{ type: 'text', text: `按顺序逐帧理解这些来自同一视频的画面。时间戳：${group.map((frame) => frame.at.toFixed(1)).join('、')} 秒。只依据可见内容，不猜测品牌、人物身份或活动。只输出 JSON，先写 frames 数组并按图片顺序逐帧填写，再写整体概述：{"frames":[{"scene":"该帧可见场景","action":"该帧可见动作","quality":"该帧画质","recommendation":"是否适合入片及原因"}],"summary":"这段画面的客观概述","bestMoment":"建议使用的画面及原因","quality":"整体画质"}。frames 数量与图片数量相同，顺序一一对应。` }]
             const thumbnails = []
             for (let groupIndex = 0; groupIndex < group.length; groupIndex++) {
               const frame = group[groupIndex]
@@ -474,7 +551,30 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
               progress(event, 'analyzing', offset + groupIndex, source.frames.length, `正在识别 ${source.name} · ${frame.at.toFixed(0)} 秒`, { kind: 'frame-queued', sourceId: source.id, sourceHash: source.hash, sourceName: source.name, frameIndex: offset + groupIndex, frameAt: frame.at, frameCount: source.frames.length, thumbnail })
               content.push({ type: 'image_url', image_url: { url: thumbnail } })
             }
-            const result = await askModel(settings, content, true)
+            progress(event, 'analyzing', offset, source.frames.length, `正在理解 ${source.name} · ${group[0].at.toFixed(0)} 秒`, { kind: 'batch-start', sourceId: source.id, sourceName: source.name, frameIndex: offset, frameAt: group[0].at, frameCount: source.frames.length })
+            const lastFrameDraft = new Map()
+            const lastFrameAt = new Map()
+            const result = await askModel(settings, content, true, (_chunk, raw) => {
+              const partial = partialJsonArrayObjects(raw, 'frames')
+              for (const [frameInGroup, current] of partial.entries()) {
+                if (frameInGroup >= group.length) break
+                const insight = {
+                  at: group[frameInGroup].at,
+                  scene: partialJsonString(current.raw, 'scene').slice(0, 250),
+                  action: partialJsonString(current.raw, 'action').slice(0, 250),
+                  quality: partialJsonString(current.raw, 'quality').slice(0, 120),
+                  recommendation: partialJsonString(current.raw, 'recommendation').slice(0, 250),
+                  scope: 'frame',
+                }
+                const signature = JSON.stringify(insight)
+                const previous = lastFrameDraft.get(frameInGroup)
+                if (signature !== previous && (current.complete || !previous || Date.now() - (lastFrameAt.get(frameInGroup) || 0) > 70 || signature.length - previous.length > 20)) {
+                  lastFrameDraft.set(frameInGroup, signature)
+                  lastFrameAt.set(frameInGroup, Date.now())
+                  progress(event, 'analyzing', offset + frameInGroup, source.frames.length, `正在理解 ${source.name} · ${group[frameInGroup].at.toFixed(0)} 秒`, { kind: 'frame-stream', sourceId: source.id, sourceName: source.name, sourceIndex: index, sourceTotal: sources.length, frameIndex: offset + frameInGroup, frameAt: group[frameInGroup].at, frameCount: source.frames.length, frameInsight: insight })
+                }
+              }
+            })
             descriptions.push(`${group[0].at.toFixed(1)}-${group.at(-1).at.toFixed(1)}秒：${String(result.summary || '')}；推荐：${String(result.bestMoment || '')}；画质：${String(result.quality || '')}`)
             for (let groupIndex = 0; groupIndex < group.length; groupIndex++) {
               const frame = group[groupIndex]
@@ -489,11 +589,38 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
           await save(project)
         }
         progress(event, 'analyzing', index + 1, sources.length, `${source.name} 分析完成`, { sourceName: source.name, thumbnail: source.thumb, insight: source.summary.split('\n')[0]?.slice(0, 110), reused: Boolean(source.cached) })
+        progress(event, 'analyzing', index + 1, sources.length, `${source.name} ${source.cached ? '已复用缓存' : '分析完成'}`, { kind: 'source-complete', sourceId: source.id, sourceName: source.name, sourceIndex: index, sourceTotal: sources.length, thumbnail: source.thumb, reused: Boolean(source.cached) })
       }
       progress(event, 'planning', 0, sources.length, '正在比较素材并规划分镜', { kind: 'planning-start' })
-      for (let index = 0; index < sources.length; index++) progress(event, 'planning', index + 1, sources.length, `已纳入 ${sources[index].name} 的画面理解`, { kind: 'planning-source', sourceName: sources[index].name, thumbnail: sources[index].thumb, insight: sources[index].summary.split('\n')[0]?.slice(0, 140) })
+      for (let index = 0; index < sources.length; index++) progress(event, 'planning', index + 1, sources.length, `已纳入 ${sources[index].name} 的画面理解`, { kind: 'planning-source', sourceId: sources[index].id, sourceName: sources[index].name, thumbnail: sources[index].thumb, insight: sources[index].summary.split('\n')[0]?.slice(0, 140) })
       const lockedShots = project.shots.filter((shot) => shot.locked)
-      const planning = await askModel(settings, `你要在用户没有填写任何制作要求的情况下，依据素材内容自动完成宣传视频粗剪。先识别这些素材共同能表达的主题，再选出信息清晰、画面质量较好的自然片段，安排一个容易理解的开头、主体和结尾；素材不足时可以更短，不要为凑时长重复画面。只依据可见内容，不推断品牌、人物身份、活动性质或宣传承诺。画幅：${project.aspect}。素材：${JSON.stringify(sources.map((source) => ({ id: source.id, name: source.name, duration: source.duration, mustInclude: source.mustInclude, summary: source.summary })))}。已锁定镜头：${JSON.stringify(lockedShots)}。时长由有效内容决定，不设固定秒数，不强制用完素材。尽量使用 mustInclude 素材，避免重复已锁定区间。只返回 JSON：{"reason":"简短说明自动选择的主题与建议时长","shots":[{"sourceId":"素材id","start":0,"end":3.5,"role":"不超过12个汉字的镜头名称","reason":"选择原因","caption":"可选短字幕；没有确切依据时留空"}]}。每个片段必须在对应素材时长内。`, false)
+      let lastReason = ''
+      let lastReasonAt = 0
+      const lastShotDraft = new Map()
+      const lastShotAt = new Map()
+      const planning = await askModel(settings, `你要在用户没有填写任何制作要求的情况下，依据素材内容自动完成宣传视频粗剪。先识别这些素材共同能表达的主题，再选出信息清晰、画面质量较好的自然片段，安排一个容易理解的开头、主体和结尾；素材不足时可以更短，不要为凑时长重复画面。只依据可见内容，不推断品牌、人物身份、活动性质或宣传承诺。画幅：${project.aspect}。素材：${JSON.stringify(sources.map((source) => ({ id: source.id, name: source.name, duration: source.duration, mustInclude: source.mustInclude, summary: source.summary })))}。已锁定镜头：${JSON.stringify(lockedShots)}。时长由有效内容决定，不设固定秒数，不强制用完素材。尽量使用 mustInclude 素材，避免重复已锁定区间。只返回 JSON，先写 shots 数组再写 reason：{"shots":[{"sourceId":"素材id","start":0,"end":3.5,"role":"不超过12个汉字的镜头名称","reason":"选择原因","caption":"可选短字幕；没有确切依据时留空"}],"reason":"简短说明自动选择的主题与建议时长"}。每个片段必须在对应素材时长内。`, false, (_chunk, raw) => {
+        const partial = partialJsonArrayObjects(raw, 'shots')
+        for (const [shotIndex, current] of partial.entries()) {
+          if (shotIndex >= 100) break
+          const draft = {
+            sourceId: partialJsonString(current.raw, 'sourceId'),
+            start: Number(current.raw.match(/"start"\s*:\s*(-?\d+(?:\.\d+)?)/)?.[1] || 0),
+            end: Number(current.raw.match(/"end"\s*:\s*(-?\d+(?:\.\d+)?)/)?.[1] || 0),
+            role: partialJsonString(current.raw, 'role').slice(0, 80),
+            reason: partialJsonString(current.raw, 'reason').slice(0, 180),
+          }
+          const signature = JSON.stringify(draft)
+          const previous = lastShotDraft.get(shotIndex)
+          if (signature !== previous && (current.complete || !previous || Date.now() - (lastShotAt.get(shotIndex) || 0) > 70 || signature.length - previous.length > 20)) {
+            lastShotDraft.set(shotIndex, signature)
+            lastShotAt.set(shotIndex, Date.now())
+            progress(event, 'planning', shotIndex, partial.length, `正在编排第 ${shotIndex + 1} 个镜头`, { kind: 'shot-stream', shotIndex, shotDraft: draft })
+          }
+        }
+        const reason = partialJsonString(raw, 'reason').slice(0, 500)
+        if (reason && reason !== lastReason && (Date.now() - lastReasonAt > 80 || reason.length - lastReason.length > 24)) { lastReason = reason; lastReasonAt = Date.now(); progress(event, 'planning', 0, sources.length, '正在生成分镜方案', { kind: 'planning-stream', insight: reason }) }
+      })
+      if (planning.reason && String(planning.reason) !== lastReason) progress(event, 'planning', 0, sources.length, '正在生成分镜方案', { kind: 'planning-stream', insight: String(planning.reason).slice(0, 500) })
       if (!Array.isArray(planning.shots) || !planning.shots.length) throw new Error('模型未给出可用分镜，请修改目标后重试')
       const generated = sanitizeShots(planning.shots, sources).filter((shot) => !lockedShots.some((locked) => locked.sourceId === shot.sourceId && Math.min(locked.end, shot.end) - Math.max(locked.start, shot.start) > 0.5))
       for (const locked of lockedShots) generated.splice(Math.min(project.shots.indexOf(locked), generated.length), 0, locked)

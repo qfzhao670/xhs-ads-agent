@@ -70,7 +70,12 @@ export default function VideoPage({ projectRoot, projectName, chooseFolder }: { 
   useEffect(() => {
     if (!projectRoot) return
     refresh()
-    const dispose = window.workshop.onVideoProgress((event) => { setProgress(event); setHistory((old) => [...old, event].slice(-180)) })
+    const dispose = window.workshop.onVideoProgress((event) => { setProgress(event); setHistory((old) => {
+      const stream = ['planning-stream', 'frame-stream', 'shot-stream'].includes(event.kind || '')
+      const next = [...(stream ? old.filter((item) => item.kind !== event.kind || item.sourceId !== event.sourceId || item.frameIndex !== event.frameIndex || item.shotIndex !== event.shotIndex) : old), event]
+      const isFrame = (item: VideoProgress) => ['frame-queued', 'frame-stream', 'frame-done'].includes(item.kind || '')
+      return [...next.filter((item) => !isFrame(item)).slice(-320), ...next.filter(isFrame).slice(-96)]
+    }) })
     return dispose
   }, [projectRoot])
 
