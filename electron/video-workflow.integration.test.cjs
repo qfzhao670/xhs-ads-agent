@@ -36,7 +36,7 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
       else {
         planningCalls += 1
         const sources = JSON.parse(content.match(/素材：(\[[\s\S]*?\])。已锁定镜头：/)[1])
-        answer = { shots: [{ sourceId: sources[0].id, start: 0, end: 2, role: '开场', reason: '画面清晰', caption: '测试字幕' }], reason: '按可用画面规划 2 秒' }
+        answer = { shots: [{ sourceId: sources[0].id, start: 0, end: 1.3, role: '开场', reason: '画面清晰', caption: '测试字幕' }, { sourceId: sources[0].id, start: 1.3, end: 2.6, role: '主体', reason: '继续展示画面', caption: '' }, { sourceId: sources[0].id, start: 2.6, end: 4, role: '结尾', reason: '收束主题', caption: '' }], reason: '按可用画面规划 4 秒' }
       }
       const serialized = JSON.stringify(answer)
       if (JSON.parse(options.body).stream) {
@@ -106,9 +106,15 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     const second = (await call('video:create')).project
     const imported = (await call('video:select', second.id)).project
     assert.equal(imported.sources[0].cached, true)
+    const legacyFile = path.join(root, '宣传视频', second.id, 'project.json')
+    const legacyProject = JSON.parse(await fs.readFile(legacyFile, 'utf8'))
+    legacyProject.introTitle = '旧片头'
+    await fs.writeFile(legacyFile, JSON.stringify(legacyProject))
     const planned = (await call('video:generate', second.id)).project
     assert.equal(visionCalls, 1)
     assert.equal(planningCalls, 2)
+    assert.equal(Object.hasOwn(planned, 'introTitle'), false)
+    assert.equal(planned.motionTransitions, true)
     assert.ok(events.some((item) => item.kind === 'cache-hit' && item.sourceId === imported.sources[0].id))
     assert.ok(events.some((item) => item.kind === 'source-complete' && item.sourceId === imported.sources[0].id && item.reused))
     assert.equal(planned.visualOverlays.length, 1)
@@ -123,14 +129,20 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     const info = JSON.parse(media('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', preview]))
     assert.ok(info.streams.some((stream) => stream.codec_type === 'video'))
     assert.ok(info.streams.some((stream) => stream.codec_type === 'audio'))
-    assert.ok(Number(info.format.duration) >= 1.9)
+    assert.ok(Number(info.format.duration) >= 3.1 && Number(info.format.duration) <= 3.3)
 
     await fs.cp(path.join(root, '宣传视频'), path.join(otherRoot, '宣传视频'), { recursive: true })
     selectedRoot = otherRoot
     const moved = (await call('video:get', second.id)).project
     assert.ok(moved.sources[0].path.startsWith(path.join(otherRoot, '宣传视频', '素材库')))
     assert.ok(moved.audioClips[0].path.startsWith(path.join(otherRoot, '宣传视频', second.id, 'audio')))
+    const customized = (await call('video:save', second.id, { shots: moved.shots.map((shot, index) => ({ ...shot, transition: index === 1 ? 'none' : index === 2 ? 'circleopen' : undefined })) })).project
+    assert.equal(customized.shots[1].transition, 'none')
+    assert.equal(customized.shots[2].transition, 'circleopen')
     await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])
+    const mixedPreview = path.join(otherRoot, '宣传视频', second.id, 'preview.mp4')
+    const mixedInfo = JSON.parse(media('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', mixedPreview]))
+    assert.ok(Number(mixedInfo.format.duration) >= 3.5 && Number(mixedInfo.format.duration) <= 3.7)
     assert.ok(events.some((item) => item.kind === 'render-active'))
     assert.ok(events.some((item) => item.kind === 'render-shot'))
     const removed = await call('video:cache-delete', cache.hash)

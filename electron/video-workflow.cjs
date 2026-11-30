@@ -155,7 +155,7 @@ function sanitizeShots(shots, sources) {
     const start = clamp(shot.start, 0, source.duration - 0.2)
     const end = clamp(shot.end, start + 0.2, source.duration)
     if (end - start < 0.2) throw new Error(`素材 ${source.name} 的剪辑区间过短`)
-    return { id: String(shot.id || id()), sourceId: source.id, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), cropX: clamp(shot.cropX ?? 0.5, 0, 1), cropY: clamp(shot.cropY ?? 0.5, 0, 1), sourceVolume: clamp(shot.sourceVolume ?? 1, 0, 2), caption: String(shot.caption || '').slice(0, 80), role: String(shot.role || '').slice(0, 80), reason: String(shot.reason || '').slice(0, 180), locked: Boolean(shot.locked) }
+    return { id: String(shot.id || id()), sourceId: source.id, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), cropX: clamp(shot.cropX ?? 0.5, 0, 1), cropY: clamp(shot.cropY ?? 0.5, 0, 1), sourceVolume: clamp(shot.sourceVolume ?? 1, 0, 2), caption: String(shot.caption || '').slice(0, 80), role: String(shot.role || '').slice(0, 80), reason: String(shot.reason || '').slice(0, 180), transition: TRANSITIONS.includes(shot.transition) ? shot.transition : undefined, locked: Boolean(shot.locked) }
   })
 }
 
@@ -165,7 +165,11 @@ function inferAspect(sources) {
   return portraitSeconds > landscapeSeconds ? '9:16' : '16:9'
 }
 
-const timelineDuration = (project) => project.shots.reduce((sum, shot) => sum + shot.end - shot.start, 0)
+const TRANSITIONS = ['none', 'fade', 'wipeleft', 'slideup', 'wiperight', 'circleopen']
+const DEFAULT_TRANSITIONS = ['fade', 'wipeleft', 'slideup', 'wiperight', 'circleopen']
+const transitionFor = (project, index) => index === 0 ? 'none' : TRANSITIONS.includes(project.shots[index]?.transition) ? project.shots[index].transition : project.motionTransitions ? DEFAULT_TRANSITIONS[(index - 1) % DEFAULT_TRANSITIONS.length] : 'none'
+const transitionLength = (left, right) => Math.min(0.4, (left.end - left.start) / 3, (right.end - right.start) / 3)
+const timelineDuration = (project) => project.shots.reduce((sum, shot) => sum + shot.end - shot.start, 0) - project.shots.slice(1).reduce((sum, shot, index) => sum + (transitionFor(project, index + 1) === 'none' ? 0 : transitionLength(project.shots[index], shot)), 0)
 const imageData = async (file) => `data:image/jpeg;base64,${(await fs.readFile(file)).toString('base64')}`
 const materialHash = (value) => /^[a-f0-9]{64}$/.test(String(value || ''))
 
@@ -259,6 +263,8 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     Object.defineProperty(project, '__projectFile', { value: file })
     project.visualOverlays ||= []
     project.audioClips ||= []
+    project.motionTransitions ??= false
+    delete project.introTitle
     const workspace = path.dirname(path.dirname(file))
     for (const source of project.sources || []) if (source.hash) {
       const candidate = path.join(libraryFolder(workspace), source.hash, path.basename(source.path))
@@ -287,12 +293,12 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     const entries = await fs.readdir(workspace, { withFileTypes: true })
     const projects = []
     for (const entry of entries) if (entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name)) {
-      try { const project = JSON.parse(await fs.readFile(path.join(workspace, entry.name, 'project.json'), 'utf8')); projects.push({ id: project.id, name: project.name, updatedAt: project.updatedAt, duration: project.shots?.reduce((sum, shot) => sum + shot.end - shot.start, 0) || 0 }) } catch { /* Skip damaged entry. */ }
+      try { const project = JSON.parse(await fs.readFile(path.join(workspace, entry.name, 'project.json'), 'utf8')); projects.push({ id: project.id, name: project.name, updatedAt: project.updatedAt, duration: timelineDuration(project) }) } catch { /* Skip damaged entry. */ }
     }
     return { projects: projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }
   }))
   ipcMain.handle('video:create', () => withErrors(async () => {
-    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'keep', sources: [], shots: [], visualOverlays: [], audioClips: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
+    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'keep', motionTransitions: true, sources: [], shots: [], visualOverlays: [], audioClips: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
     const file = projectPath(project.id)
     Object.defineProperty(project, '__projectFile', { value: file })
     await fs.mkdir(path.dirname(file), { recursive: true })
@@ -468,11 +474,12 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
   }))
   ipcMain.handle('video:save', (_event, projectId, changes) => withErrors(async () => {
     const project = await load(projectId)
-    const previousRenderSettings = JSON.stringify([project.aspect, project.audioMode, project.visualOverlays, project.audioClips, project.shots])
+    const previousRenderSettings = JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots])
     if (typeof changes.name === 'string') project.name = changes.name.trim().slice(0, 80) || project.name
     if (typeof changes.brief === 'string') project.brief = changes.brief.trim().slice(0, 1500)
     if (changes.aspect === '16:9' || changes.aspect === '9:16') project.aspect = changes.aspect
     if (changes.audioMode === 'mute' || changes.audioMode === 'keep') project.audioMode = changes.audioMode
+    if (typeof changes.motionTransitions === 'boolean') project.motionTransitions = changes.motionTransitions
     if (Array.isArray(changes.sources)) {
       const states = new Map(changes.sources.map((source) => [source.id, source]))
       project.sources.forEach((source) => { if (states.has(source.id)) { source.enabled = states.get(source.id).enabled !== false; source.mustInclude = Boolean(states.get(source.id).mustInclude); if (typeof states.get(source.id).summary === 'string') source.summary = states.get(source.id).summary.slice(0, 4000) } })
@@ -480,7 +487,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     if (Array.isArray(changes.shots)) project.shots = sanitizeShots(changes.shots, project.sources)
     if (Array.isArray(changes.visualOverlays)) project.visualOverlays = sanitizeVisuals(changes.visualOverlays, timelineDuration(project))
     if (Array.isArray(changes.audioClips)) project.audioClips = sanitizeAudio(changes.audioClips, timelineDuration(project))
-    if (previousRenderSettings !== JSON.stringify([project.aspect, project.audioMode, project.visualOverlays, project.audioClips, project.shots])) { project.version += 1; project.status = 'edited' }
+    if (previousRenderSettings !== JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots])) { project.version += 1; project.status = 'edited' }
     await save(project)
     return { project }
   }))
@@ -629,7 +636,8 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
       }
       project.shots = generated
       let cursor = 0
-      project.visualOverlays = generated.flatMap((shot) => {
+      project.visualOverlays = generated.flatMap((shot, index) => {
+        if (index && transitionFor(project, index) !== 'none') cursor -= transitionLength(generated[index - 1], shot)
         const start = cursor
         cursor += shot.end - shot.start
         return shot.caption.trim() ? [{ id: id(), type: 'text', text: shot.caption.trim(), start, end: cursor }] : []
@@ -687,11 +695,37 @@ async function render(project, folder, event, progress, overlays = []) {
     lines.push(`file '${output.replace(/'/g, "'\\''")}'`)
     progress(event, 'rendering', index + 1, project.shots.length, `第 ${index + 1} 个镜头已剪好`, { kind: 'render-shot', shotIndex: index, shotTotal: project.shots.length })
   }
-  const list = path.join(temp, 'clips.txt')
-  await fs.writeFile(list, lines.join('\n'))
   const combined = path.join(temp, 'combined.mp4')
   progress(event, 'compositing', 0, 1, '正在按分镜顺序拼接画面', { kind: 'compositing' })
-  await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-y', combined])
+  if (project.shots.some((_, index) => transitionFor(project, index) !== 'none')) {
+    const args = ['-hide_banner', '-loglevel', 'error']
+    for (let index = 0; index < project.shots.length; index++) args.push('-i', path.join(temp, `${String(index).padStart(3, '0')}.mp4`))
+    const filters = []
+    for (let index = 0; index < project.shots.length; index++) filters.push(`[${index}:v]settb=AVTB,setpts=PTS-STARTPTS[vin${index}]`)
+    let elapsed = project.shots[0].end - project.shots[0].start
+    let video = 'vin0'
+    let audio = '0:a'
+    for (let index = 1; index < project.shots.length; index++) {
+      const effect = transitionFor(project, index)
+      const overlap = effect === 'none' ? 0 : transitionLength(project.shots[index - 1], project.shots[index])
+      if (effect === 'none') {
+        filters.push(`[${video}][vin${index}]concat=n=2:v=1:a=0,settb=AVTB[v${index}]`)
+        filters.push(`[${audio}][${index}:a]concat=n=2:v=0:a=1[a${index}]`)
+      } else {
+        filters.push(`[${video}][vin${index}]xfade=transition=${effect}:duration=${overlap}:offset=${elapsed - overlap}[v${index}]`)
+        filters.push(`[${audio}][${index}:a]acrossfade=d=${overlap}:c1=tri:c2=tri[a${index}]`)
+      }
+      video = `v${index}`
+      audio = `a${index}`
+      elapsed += project.shots[index].end - project.shots[index].start - overlap
+    }
+    args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', `[${audio}]`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-y', combined)
+    await command('ffmpeg', args)
+  } else {
+    const list = path.join(temp, 'clips.txt')
+    await fs.writeFile(list, lines.join('\n'))
+    await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-y', combined])
+  }
   const total = timelineDuration(project)
   const visuals = (project.visualOverlays || []).filter((item) => item.text.trim() && overlayImages.has(item.id))
   const audio = (project.audioClips || []).filter((item) => item.start < total && item.duration > 0.2)
