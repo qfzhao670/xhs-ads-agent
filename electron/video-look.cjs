@@ -1,9 +1,7 @@
 const clamp = (value, min, max, fallback = 0) => Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Number(value))) : fallback
-const themes = {
-  kinetic: { accent: '#83f5ff', secondary: '#3658ff', palette: 'cool' },
-  pop: { accent: '#e9ff65', secondary: '#8d40ff', palette: 'warm' },
-  ink: { accent: '#ff633d', secondary: '#e6c79a', palette: 'warm' },
-}
+const themes = require('./title-assets/styles.json')
+const legacyStyles = { youth: 'pop', brush: 'ink', poetic: 'cinema', city: 'kinetic', editorial: 'cinema' }
+const normalizeStyle = style => Object.hasOwn(themes, style) ? style : legacyStyles[style] || 'kinetic'
 function normalizeLook(raw = {}, project, theme = 'kinetic') {
   raw = raw && typeof raw === 'object' ? raw : {}
   const seen = new Set()
@@ -63,13 +61,13 @@ function designOverlays(project, plan) {
   for (const { shot, start, end } of positions) {
     const item = look.shots.find(item => item.shotId === shot.id)
     const from = Math.max(start + .32, lastEnd + .45)
-    const to = Math.min(end - .2, from + 1.65, total - 2.2)
-    if (!item?.label || shot.locked || result.length >= 3 || to - from < 1.1 || overlaps(from, to)) continue
+    const to = Math.min(end - .2, from + 2.5, total - 2.8)
+    if (!item?.label || shot.locked || result.length >= 3 || to - from < 1.5 || overlaps(from, to)) continue
     result.push({ ...common, id: `polish-label-${shot.id}`, variant: 'label', text: item.label, position: item.labelPosition, start: from, end: to })
     lastEnd = to
   }
-  if (total >= 6 && !positions.at(-1).shot.locked && !overlaps(total - 1.8, total)) {
-    result.push({ ...common, ...(plan.lines ? { lines: plan.lines } : {}), id: 'polish-outro', variant: 'outro', text: plan.title, subtitle: plan.subtitle, position: 'center', start: total - 1.8, end: total })
+  if (total >= 6 && !positions.at(-1).shot.locked && !overlaps(total - 2.4, total)) {
+    result.push({ ...common, ...(plan.lines ? { lines: plan.lines } : {}), id: 'polish-outro', variant: 'outro', text: plan.title, subtitle: plan.subtitle, position: 'center', start: total - 2.4, end: total })
   }
   return result
 }
@@ -84,8 +82,8 @@ function transitionAccents(project) {
     const look = project.polish.look.shots.find(item => item.shotId === shot.id)
     if (shot.locked || positions[index - 1].shot.locked || look?.accentCut === 'none' || result.length >= 3 || cut < 2.3 || cut > total - 2 || (result.length && cut - result.at(-1).at < 2.3)) continue
     if (authored.some(item => item.start < cut + .25 && item.end > cut - .25)) continue
-    result.push({ at: cut, duration: .5, kind: ['prism', 'shutter'].includes(look?.accentCut) ? look.accentCut : result.length % 2 ? 'shutter' : 'prism', theme: project.polish.look.theme })
+    result.push({ at: cut, duration: .5, kind: ['prism', 'shutter'].includes(look?.accentCut) ? look.accentCut : result.length % 2 ? 'shutter' : 'prism', theme: project.polish.look.theme, accent: project.polish.title?.accent || themes[normalizeStyle(project.polish.look.theme)].accent })
   }
   return result
 }
-module.exports = { themes, normalizeLook, lookFilter, designOverlays, transitionAccents }
+module.exports = { themes, normalizeStyle, normalizeLook, lookFilter, designOverlays, transitionAccents }

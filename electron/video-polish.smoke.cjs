@@ -10,8 +10,8 @@ app.whenReady().then(async()=>{try{
  execFileSync(ffmpeg,['-hide_banner','-loglevel','error','-i',source,'-frames:v','1','-y',backgroundFile]);
  const visual=new BrowserWindow({show:false,webPreferences:{sandbox:true,contextIsolation:true}});await visual.loadFile(repo+'/electron/title-assets/title.html');await visual.webContents.executeJavaScript('window.prepareTitle()');
  const background='data:image/jpeg;base64,'+(await fs.readFile(backgroundFile)).toString('base64');
- for(const style of ['youth','brush','poetic','city','editorial','kinetic','pop','ink'])for(const portrait of [false,true]){
-  const config={title:style==='city'?'北京研学':'春日自然里行走',subtitle:'把课堂延伸到更远的地方',duration:2,style,position:'center',accent:'#f8ce69'};
+ for(const style of Object.keys(require('./title-assets/styles.json')))for(const portrait of [false,true]){
+  const config={title:'科技模型研学',lines:['科技模型','研学'],subtitle:'把课堂延伸到更远的地方',duration:2,style,position:'center',accent:require('./title-assets/styles.json')[style].accent};
   const data=await visual.webContents.executeJavaScript(`(async()=>{const data=window.drawTitle(${JSON.stringify(config)},1.6,${portrait?720:1280},${portrait?1280:720});const bg=new Image();bg.src=${JSON.stringify(background)};await bg.decode();ctx.globalCompositeOperation='destination-over';ctx.drawImage(bg,0,0,1280,${portrait?1280/720*1280:720});return canvas.toDataURL('image/png')})()`);await fs.writeFile(path.join(root,style+(portrait?'-portrait':'')+'.png'),Buffer.from(data.split(',')[1],'base64'));
  }
  // Validate deterministic composition and that the edit point is fully covered by both masks.
@@ -20,10 +20,10 @@ app.whenReady().then(async()=>{try{
   const first=window.drawComposition(config,.5,320,180),second=window.drawComposition(config,.5,320,180);
   window.drawComposition(config,1.4,320,180);let data=ctx.getImageData(0,0,320,180).data;
   const blank=Array.from(data).filter((_,i)=>i%4===3).every(a=>a===0);
-  const covers=['prism','shutter'].map(kind=>{window.drawComposition({...config,titles:[],accents:[{at:2,duration:.5,kind,theme:'kinetic'}]},2,320,180);data=ctx.getImageData(0,0,320,180).data;return Array.from(data).filter((_,i)=>i%4===3).every(a=>a===255)});
+  const covers=['kinetic','pop','ink','neon','cinema'].flatMap(theme=>['prism','shutter'].map(kind=>{window.drawComposition({...config,titles:[],accents:[{at:2,duration:.5,kind,theme}]},2,320,180);data=ctx.getImageData(0,0,320,180).data;return Array.from(data).filter((_,i)=>i%4===3).every(a=>a===255)}));
   return {deterministic:first===second,blank,covers};
  })()`);
- assert.equal(compositionCheck.deterministic,true);assert.equal(compositionCheck.blank,true);assert.deepEqual(compositionCheck.covers,[true,true]);
+ assert.equal(compositionCheck.deterministic,true);assert.equal(compositionCheck.blank,true);assert.deepEqual(compositionCheck.covers,Array(10).fill(true));
  visual.destroy();
  const {renderTitleFrames}=require(repo+'/electron/video-title.cjs');const frameFolder=path.join(root,'frame-reuse');
  for(const duration of [.3,.1])await renderTitleFrames({title:'春日',subtitle:'',style:'poetic',position:'top',duration},frameFolder,160,90);
@@ -47,7 +47,7 @@ app.whenReady().then(async()=>{try{
  const repeated=(await call('video:polish',p.id,[])).project;assert.equal(repeated.audioClips.length,0);assert.deepEqual(await fs.readFile(path.join(root,'宣传视频',p.id,'original.mp4')),before);
  const success=await fs.readFile(file);fail=true;const failure=await handlers['video:polish'](event,p.id,[]);assert.equal(failure.ok,false);assert.deepEqual(await fs.readFile(file),success);assert.equal((await call('video:get',p.id)).project.version,repeated.version);
  // Save a shifted, shorter title with manual style/text/color edits, then inspect encoded frames.
- const editedTitle={...repeated.visualOverlays.find(item=>item.type==='title'),text:'探索之旅',subtitle:'向更远处出发',style:'city',position:'center',accent:'#83c9eb',start:1,end:2.5};
+ const editedTitle={...repeated.visualOverlays.find(item=>item.type==='title'),text:'探索之旅',subtitle:'向更远处出发',style:'cinema',position:'center',accent:'#83c9eb',start:1,end:2.5};
  const edited=(await call('video:save',p.id,{visualOverlays:[editedTitle]})).project;
  assert.deepEqual(edited.visualOverlays,[editedTitle]);assert.equal(edited.version,repeated.version+1);assert.equal(edited.polish.title.title,'探索之旅');
  const invalid=await handlers['video:save'](event,p.id,{visualOverlays:[{...editedTitle,text:''}]});assert.equal(invalid.ok,false);

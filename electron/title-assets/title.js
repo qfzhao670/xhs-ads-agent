@@ -43,7 +43,7 @@ function drawEditorial(config, time, h, portrait) {
 window.drawTitle = (config, time, width, height, encode = true) => {
  canvas.width=width;canvas.height=height;const scale=width/1280;const h=height/scale;ctx.scale(scale,scale);ctx.clearRect(0,0,1280,h);
  if(time<0||time>=config.duration)return encode ? canvas.toDataURL('image/png') : null;
- if(['kinetic','pop','ink'].includes(config.style)){window.paintMotionDesign(config,time,h,height>width);return encode ? canvas.toDataURL('image/png') : null}
+ if(['kinetic','pop','ink','neon','cinema'].includes(config.style)){window.paintMotionDesign(config,time,h,height>width);return encode ? canvas.toDataURL('image/png') : null}
  if(config.style==='editorial'||config.variant){drawEditorial(config,time,h,height>width);return encode ? canvas.toDataURL('image/png') : null}
  const speed=Math.max(1,2.8/config.duration); time*=speed;
  const d=config.duration*speed; const out=ease((d-time)/.55);

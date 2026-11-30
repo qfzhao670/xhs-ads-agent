@@ -29,6 +29,23 @@ app.whenReady().then(async () => {
     assert.equal(result.ok, true, result.error)
     if (live) { result = await handlers['video:polish'](event, project.id, []); assert.equal(result.ok, true, result.error); project = result.project; console.log('MODEL_PLAN', JSON.stringify({ title: project.polish.title.title, style: project.polish.title.style, lines: project.polish.title.lines, look: project.polish.look })) }
     assert.equal(result.ok, true, result.error)
+    if (process.argv.includes('--cycle')) {
+      const previewFile = path.join(folder, 'preview.mp4')
+      const ffmpegBin = process.platform === 'darwin' ? '/opt/homebrew/bin/ffmpeg' : 'ffmpeg'
+      for (const style of Object.keys(require('./title-assets/styles.json'))) {
+        // Deliberately leave all other clips unchanged: the save handler must link them.
+        const edited = await handlers['video:save']({}, project.id, { visualOverlays: project.visualOverlays.map(item => item.id === 'polish-title' ? { ...item, style } : item) })
+        assert.equal(edited.ok, true, edited.error)
+        assert.ok(edited.project.visualOverlays.filter(item => item.id.startsWith('polish-')).every(item => item.style === style))
+        assert.equal(edited.project.polish.look.theme, style)
+        const rendered = await handlers['video:render'](event, project.id, [])
+        assert.equal(rendered.ok, true, rendered.error)
+        project = rendered.project
+        await fs.copyFile(previewFile, path.join(root, `${style}.mp4`))
+        for (const [i, item] of project.visualOverlays.entries()) execFileSync(ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-ss', String(item.start + (item.end - item.start) * .6), '-i', previewFile, '-frames:v', '1', '-vf', 'scale=960:-2', '-y', path.join(root, `${style}-${i}.png`)])
+        console.log('STYLE_VERIFIED', style)
+      }
+    }
     const save = await handlers['video:save']({}, project.id, { visualOverlays: project.visualOverlays })
     assert.equal(save.ok, true, save.error)
     assert.deepEqual(save.project.visualOverlays, project.visualOverlays)

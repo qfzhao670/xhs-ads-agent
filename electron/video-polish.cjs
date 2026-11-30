@@ -1,4 +1,4 @@
-const { themes, normalizeLook, designOverlays } = require('./video-look.cjs')
+const { themes, normalizeStyle, normalizeLook, designOverlays } = require('./video-look.cjs')
 const clean = (value, limit) => [...String(value || '').replace(/[\x00-\x1f<>]/g, '').trim()].slice(0, limit).join('')
 // Keep the title readable across the opening sequence without changing any cuts.
 function titleDuration(project) {
@@ -11,7 +11,7 @@ function titleDuration(project) {
   return Math.min(2, total)
 }
 function normalizePlan(raw, project) {
-  const style = Object.hasOwn(themes, raw.style) ? raw.style : raw.style === 'brush' ? 'ink' : raw.style === 'youth' ? 'pop' : 'kinetic'
+  const style = normalizeStyle(raw.style)
   const title = clean(raw.title, 8)
   if (!title) throw new Error('精修方案没有生成可用标题，请重试')
   const duration = titleDuration(project)
@@ -32,10 +32,30 @@ function migrateTitleTrack(project) {
   project.polish.titleTrackVersion = 1
 }
 function syncTitleMetadata(project) {
+  // Normalize retired styles once; never recreate clips that the user deleted.
+  for (const clip of project.visualOverlays) {
+    if (clip.type !== 'title') continue
+    const style = normalizeStyle(clip.style)
+    if (clip.style !== style) { clip.style = style; clip.accent = themes[style].accent }
+  }
   if (!project.polish) return
-  const item = project.visualOverlays.find(item => item.type === 'title' && !item.variant)
-  project.polish.title = item ? { ...project.polish.title, ...item, title: item.text, duration: item.end - item.start, enabled: true } : { ...project.polish.title, enabled: false }
+  const item = project.visualOverlays.find(item => item.id === 'polish-title' && item.type === 'title')
+    || (!project.polish.title?.id ? project.visualOverlays.find(item => item.type === 'title' && !item.variant) : undefined)
+  if (!item) { project.polish.title = { ...project.polish.title, enabled: false }; return }
+  const previousStyle = project.polish.look?.theme || project.polish.title?.style
+  const changed = previousStyle !== item.style
+  if (changed && (!item.accent || item.accent === project.polish.title?.accent || item.accent === themes[normalizeStyle(previousStyle)].accent)) item.accent = themes[item.style].accent
+  item.accent ||= themes[item.style].accent
+  project.polish.look ||= normalizeLook({}, project, item.style)
+  project.polish.look.theme = item.style
+  if (changed) project.polish.look.palette = themes[item.style].palette
+  // Only AI-authored layers share the master style. Preserve text, timing, placement and manual layers.
+  for (const clip of project.visualOverlays) {
+    if (clip.type === 'title' && clip.id.startsWith('polish-')) { clip.style = item.style; clip.accent = item.accent }
+  }
+  project.polish.title = { ...project.polish.title, ...item, title: item.text, duration: item.end - item.start, enabled: true }
 }
+
 function applyPlan(project, plan) {
   const result = structuredClone(project)
   result.audioClips = result.audioClips.filter(clip => clip.id !== 'polish-score')

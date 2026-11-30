@@ -17,7 +17,7 @@ test('poster typography, avoids authored captions, and stays editable across rep
   const first = applyPlan(p, plan)
   assert.equal(first.visualOverlays[0].end, 2)
   assert.equal(first.visualOverlays[0].position, 'center')
-  assert.equal(first.visualOverlays.filter(item => item.variant === 'label').length, 3)
+  assert.equal(first.visualOverlays.filter(item => item.variant === 'label').length, 2)
   assert.equal(first.visualOverlays.at(-1).variant, 'outro')
   assert.deepEqual(applyPlan(first, plan).visualOverlays, first.visualOverlays)
   const occupied = applyPlan({ ...p, visualOverlays: [{ id: 'manual', type: 'text', text: '字幕', start: 2, end: 16 }] }, plan)

@@ -1,0 +1,7 @@
+{
+  "kinetic": { "name": "棱镜金属", "accent": "#83f5ff", "secondary": "#3658ff", "deep": "#101a42", "palette": "cool", "description": "科技、模型、建筑：银蓝立体斜体字、轨道弧线、棱镜扫切" },
+  "pop": { "name": "波普拼贴", "accent": "#e9ff65", "secondary": "#8d40ff", "deep": "#231044", "palette": "warm", "description": "青春、活动、潮流：错位贴纸字、漫画网点、弹跳拼贴、彩块翻切" },
+  "ink": { "name": "泼墨劲笔", "accent": "#ff633d", "secondary": "#e6c79a", "deep": "#211b18", "palette": "warm", "description": "文化、历史、山水：宣纸与朱砂、毛笔挥写、墨迹扩散转场" },
+  "neon": { "name": "霓虹光轨", "accent": "#ff76e8", "secondary": "#58f4ff", "deep": "#130d32", "palette": "cool", "description": "夜景、演出、科幻：空心灯管字、紫青光晕、流动光轨、发光圆环转场" },
+  "cinema": { "name": "鎏金光幕", "accent": "#f2cc7e", "secondary": "#b88743", "deep": "#211710", "palette": "warm", "description": "展览、品牌、仪式：雕刻衬线金字、对称装饰艺术、扇形光幕、金色帷幕转场" }
+}

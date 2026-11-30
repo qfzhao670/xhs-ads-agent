@@ -6,6 +6,8 @@
     kinetic: ['#83f5ff', '#3658ff', '#101a42'],
     pop: ['#e9ff65', '#8d40ff', '#231044'],
     ink: ['#ff633d', '#e6c79a', '#211b18'],
+    neon: ['#ff76e8', '#58f4ff', '#130d32'],
+    cinema: ['#f2cc7e', '#b88743', '#211710'],
   }
   const sat = n => Math.min(1, Math.max(0, n))
   const out = n => 1 - Math.pow(1 - sat(n), 4)
@@ -27,6 +29,20 @@
     const fit = Math.min(1, maxWidth / Math.max(1, ctx.measureText(value).width)); ctx.scale(fit, 1)
     if (outline) {
       ctx.strokeStyle = accent; ctx.lineWidth = 1.4; ctx.strokeText(value, 0, 0); ctx.restore(); return
+    }
+    if (theme === 'pop') {
+      const chars = [...value], advance = size * 1.03, left = -(chars.length - 1) * advance / 2
+      chars.forEach((char, index) => {
+        ctx.save(); ctx.translate(left + index * advance, Math.sin(index * 2.2) * size * .07)
+        ctx.rotate((index % 2 ? 1 : -1) * .055 + (1 - progress) * .1)
+        ctx.fillStyle = index % 2 ? accent : '#fff9ec'; ctx.strokeStyle = '#231044'; ctx.lineWidth = 7
+        ctx.fillRect(-size * .51, -size * .55, size * 1.02, size * 1.12); ctx.strokeRect(-size * .51, -size * .55, size * 1.02, size * 1.12)
+        ctx.fillStyle = index % 2 ? '#231044' : palettes.pop[1]; ctx.fillText(char, 0, 0); ctx.restore()
+      }); ctx.restore(); return
+    }
+    if (theme === 'ink') {
+      ctx.shadowColor = '#160d09'; ctx.shadowBlur = 5; ctx.fillStyle = '#fff4d9'
+      ctx.fillText(value, 0, 0); ctx.restore(); return
     }
     const secondary = palettes[theme][1]
     // Solid extruded edge is visible even against bright footage.
@@ -50,6 +66,7 @@
     ctx.restore()
   }
   window.paintMotionDesign = (config, time, h, portrait) => {
+    if (['neon', 'cinema'].includes(config.style)) { window.paintAtmospheric(config, time, h, portrait); return }
     const theme = palettes[config.style] ? config.style : 'kinetic'
     const [primary, secondary, deep] = palettes[theme], accent = config.accent || primary
     const label = config.variant === 'label', outro = config.variant === 'outro'
@@ -67,7 +84,10 @@
       ctx.save(); ctx.translate((1 - enter) * -240, 0); ctx.rotate(-.018)
       ctx.font = `900 ${size}px ${font}`
       const w = Math.min(1020, Math.max(330, ctx.measureText(config.title).width + 110))
-      poly([[88, centerY - size * .65], [88 + w, centerY - size * .65], [65 + w, centerY + size * .65], [65, centerY + size * .65]], deep)
+      ctx.save()
+      if (theme === 'ink') { ctx.globalAlpha *= .9; ctx.fillStyle = '#6d241d'; ctx.fillRect(65, centerY - size * .66, w + 35, size * 1.32) }
+      if (theme === 'kinetic') poly([[88, centerY - size * .65], [88 + w, centerY - size * .65], [65 + w, centerY + size * .65], [65, centerY + size * .65]], deep)
+      ctx.restore()
       ctx.fillStyle = accent; ctx.fillRect(78, centerY - size * .65, 6, size * 1.3)
       lettering(config.title, 85 + w / 2, centerY, size, w - 65, theme, enter, time, accent)
       poly([[w + 110, centerY - 26], [w + 140, centerY - 26], [w + 124, centerY + 26], [w + 94, centerY + 26]], accent)
@@ -156,9 +176,26 @@
   function sweep(effect, time, width, height) {
     const p = sat((time - effect.at + effect.duration / 2) / effect.duration)
     if (p <= 0 || p >= 1) return
-    const [accent, secondary, deep] = palettes[effect.theme] || palettes.kinetic
+    const [primary, secondary, deep] = palettes[effect.theme] || palettes.kinetic
+    const accent = effect.accent || primary
     ctx.save(); ctx.scale(width / 1280, height / 720)
-    if (effect.kind === 'shutter') {
+    if (effect.theme === 'neon' || effect.theme === 'cinema') {
+      window.paintAtmosphericTransition(effect, p, accent, secondary, deep)
+    } else if (effect.theme === 'ink') {
+      const edge = -500 + p * 5000
+      const points = [[edge - 3000, -10], [edge, -10]]
+      for (let y = 0; y <= 740; y += 16) points.push([edge + Math.sin(y * .045) * 65 + Math.sin(y * .19) * 22, y])
+      points.push([edge - 3000, 740]); poly(points, '#211b18')
+      ctx.strokeStyle = accent; ctx.lineWidth = 12; ctx.beginPath()
+      for (let y = 0; y <= 740; y += 16) { const x = edge + Math.sin(y * .045) * 65 + Math.sin(y * .19) * 22; y ? ctx.lineTo(x, y) : ctx.moveTo(x, y) }; ctx.stroke()
+    } else if (effect.theme === 'pop') {
+      const envelope = Math.sin(p * Math.PI)
+      for (let row = 0; row < 4; row++) for (let col = 0; col < 6; col++) {
+        ctx.save(); ctx.translate((col + .5) * 214, (row + .5) * 181)
+        const scale = Math.min(1.08, envelope * 1.5); ctx.rotate((1 - scale) * (row % 2 ? -.5 : .5)); ctx.scale(scale, scale)
+        ctx.fillStyle = (row + col) % 3 === 0 ? accent : (row + col) % 3 === 1 ? secondary : deep; ctx.fillRect(-108, -92, 216, 184); ctx.restore()
+      }
+    } else if (effect.kind === 'shutter') {
       for (let i = 0; i < 6; i++) {
         const shifted = sat(p + (i - 2.5) * .016)
         const x = -3400 + shifted * 6000

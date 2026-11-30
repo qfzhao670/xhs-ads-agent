@@ -5,7 +5,7 @@ const fsSync = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const { normalizePlan, applyPlan, migrateTitleTrack, syncTitleMetadata } = require('./video-polish.cjs')
-const { lookFilter, transitionAccents } = require('./video-look.cjs')
+const { themes, normalizeStyle, lookFilter, transitionAccents } = require('./video-look.cjs')
 const { renderCompositionFrames } = require('./video-title.cjs')
 const { renderKey, fileIdentity, cachedRender } = require('./video-render-cache.cjs')
 
@@ -195,7 +195,7 @@ function sanitizeVisuals(items, duration) {
         ...(Array.isArray(item.lines) && item.lines.length === 2 && item.lines.every(line => typeof line === 'string' && line.length > 0) && item.lines.join('') === [...String(item.text).trim()].slice(0, 8).join('') ? { lines: item.lines } : {}),
         ...( ['label', 'outro'].includes(item.variant) ? { variant: item.variant } : {}),
         subtitle: [...String(item.subtitle || '').trim()].slice(0, 22).join(''),
-        style: ['youth','brush','poetic','city','editorial','kinetic','pop','ink'].includes(item.style) ? item.style : 'poetic',
+        style: normalizeStyle(item.style),
         position: ['top','center','bottom'].includes(item.position) ? item.position : 'top',
         accent: /^#[0-9a-f]{6}$/i.test(item.accent) ? item.accent : '#e2d7b5', start, end }]
     }
@@ -280,6 +280,9 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     project.audioClips ||= []
     project.motionTransitions ??= false
     migrateTitleTrack(project)
+    const previousVisuals = JSON.stringify([project.visualOverlays, project.polish])
+    syncTitleMetadata(project)
+    if (JSON.stringify([project.visualOverlays, project.polish]) !== previousVisuals) { project.version += 1; project.status = 'edited' }
     delete project.introTitle
     const workspace = path.dirname(path.dirname(file))
     for (const source of project.sources || []) if (source.hash) {
@@ -491,7 +494,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
   ipcMain.handle('video:save', (_event, projectId, changes) => withErrors(async () => {
     if(active.has(projectId))throw new Error('视频正在处理，完成后再保存')
     const project = await load(projectId)
-    const previousRenderSettings = JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots])
+    const previousRenderSettings = JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots, project.polish?.look])
     if (changes.editProtected === true) project.editProtected = true
     if (typeof changes.name === 'string') project.name = changes.name.trim().slice(0, 80) || project.name
     if (typeof changes.brief === 'string') project.brief = changes.brief.trim().slice(0, 1500)
@@ -506,7 +509,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     if (Array.isArray(changes.visualOverlays)) project.visualOverlays = sanitizeVisuals(changes.visualOverlays, timelineDuration(project))
     if (Array.isArray(changes.audioClips)) project.audioClips = sanitizeAudio(changes.audioClips, timelineDuration(project))
     syncTitleMetadata(project)
-    if (previousRenderSettings !== JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots])) { project.version += 1; project.status = 'edited' }
+    if (previousRenderSettings !== JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots, project.polish?.look])) { project.version += 1; project.status = 'edited' }
     await save(project)
     return { project }
   }))
@@ -688,7 +691,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
       const mayReorder = !original.editProtected && !original.visualOverlays.length && !original.audioClips.length && !original.shots.some(shot => shot.locked)
       const candidates = original.shots.length <= 24 ? original.shots : [...original.shots.slice(0, 4), ...Array.from({ length: 20 }, (_, index) => original.shots[4 + Math.round((original.shots.length - 5) * index / 19)])]
       const content = [{ type: 'text', text: `你是高端动态海报与创意广告的视觉导演。为视频设计有艺术性、冲击力和节奏起伏的完整视觉包装，不能只做淡入小标题。画面允许大胆的立体字、撞色、笔触、切片和棱镜转场；统一风格，突出素材主题，保留观看实景的时间。不添加声音，不编造品牌、地点或数据。
-片头固定两秒居中，title为4至8个汉字（尽量偶数字数，适合分成上下两行），subtitle不超过18字。titleLines是恰好两行的数组，两行拼接必须等于title，按词义断行，禁止切开词语（例如“科技模型/研学”，不要“科技模/型研学”）。选择一个贯穿全片的style：kinetic棱镜金属（科技、模型、建筑：银蓝立体字、青蓝光轨与棱镜扫切）；pop撞色拼贴（青春、活动：荧光黄紫、弹性大字和块面拼贴）；ink泼墨劲笔（文化、自然：劲笔书法、朱红与纸金）。不要选择细线小字等平淡设计。
+片头固定两秒居中，title为4至8个汉字（尽量偶数字数，适合分成上下两行），subtitle不超过18字。titleLines是恰好两行的数组，两行拼接必须等于title，按词义断行，禁止切开词语（例如“科技模型/研学”，不要“科技模/型研学”）。只允许从以下五个style中选择一个贯穿全片，不能生成其他风格名，也不要总选kinetic；根据实际素材题材匹配：${Object.entries(themes).map(([key, theme]) => `${key}（${theme.name}）：${theme.description}`).join('；')}。
 ${mayReorder ? '可从前四个镜头中选择openingShotId。' : '保留第一个镜头作为开场。'} transitions仅在空间发生变化时fade，其余none，现有手动剪辑将保留。
 look.palette为neutral/cool/warm。look.shots按shotId分别设计：motion为none/push/pull/left/right/punch，punch是有力度的快速推进后稳定。原片已经运动、人物明显活动、关键内容在边缘时用none；稳定的全景与细节可以push/pull，挑一个最值得强调的静物特写用punch。focusX/Y是主体归一化位置。exposure范围-0.035至0.035，warmth范围-0.025至0.025，正常曝光和色温为0。
 中段挑2至3个镜头写label，每个2至6字，是有画面依据的主题关键词，别重复主标题、别使用虚构数字，作为大字海报切片。labelPosition选择top/bottom避让主体。accentCut为进入该镜头时的视觉衔接prism棱镜斜切/shutter分层快门/none，选2至3处形成节奏，别每镜头都加。同一空间的连续近景可none，场景或景别变化时用prism/shutter。未给画面的镜头不设计。
@@ -855,7 +858,7 @@ async function render(project, folder, event, progress, overlays = []) {
   const accents = transitionAccents(project)
   if (titles.length || accents.length) {
     const design = { titles, accents, duration: total }
-    const artKey = renderKey({ revision: 7, design, width, height })
+    const artKey = renderKey({ revision: 8, design, width, height })
     const artTrack = path.join(temp, 'motion-art.mov')
     await cachedRender(artTrack, artKey, async () => {
       const frames = await renderCompositionFrames(design, path.join(temp, 'motion-frames'), width, height, (at, count) => progress(event, 'polishing', at, count, '正在绘制动态海报与转场'))

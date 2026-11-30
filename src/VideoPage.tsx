@@ -1,3 +1,4 @@
+import videoStyles from '../electron/title-assets/styles.json'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Sparkles, Play, Pause, SkipBack, SkipForward, Maximize, SlidersHorizontal, Check, Clapperboard, Download, Film, FolderOpen, LoaderCircle, Music2, Plus, RefreshCw, Save, Scissors, Trash2, Type, Volume2, VolumeX, WandSparkles, X } from 'lucide-react'
 import VideoProcessing from './VideoProcessing'
@@ -189,7 +190,17 @@ export default function VideoPage({ projectRoot, projectName, chooseFolder }: { 
     })
     setTransitionMenu(null)
   }
-  function updateVisual(id: string, changes: Partial<VideoVisualOverlay>) { if (project) update({ visualOverlays: project.visualOverlays.map((s) => s.id === id ? { ...s, ...changes } : s) }) }
+  function updateVisual(id: string, changes: Partial<VideoVisualOverlay>) {
+    if (!project) return
+    const master = project.visualOverlays.find(item => item.id === 'polish-title') || (!project.polish?.title.id ? project.visualOverlays.find(item => item.type === 'title' && !item.variant) : undefined)
+    const globalStyle = project.polish && master?.id === id && (changes.style || changes.accent)
+    const accent = changes.accent || (changes.style ? videoStyles[changes.style].accent : master?.accent)
+    update({ visualOverlays: project.visualOverlays.map(item => {
+      const own = item.id === id ? changes : {}
+      const linked = globalStyle && item.type === 'title' && (item.id === id || item.id.startsWith('polish-'))
+      return { ...item, ...own, ...(linked ? { style: changes.style || master.style, accent } : {}) }
+    }) })
+  }
   function updateAudio(id: string, changes: Partial<VideoAudioClip>) { if (project) update({ audioClips: project.audioClips.map((s) => s.id === id ? { ...s, ...changes } : s) }) }
   function accept(result: VideoResult, keepSelection = false) { if (result.project) { setProject(result.project); setDirty(false); if (!keepSelection) setSelection(null); setTransitionMenu(null) } }
   async function act(label: string, job: () => Promise<VideoResult>, done?: (result: VideoResult) => void) {
@@ -315,7 +326,7 @@ export default function VideoPage({ projectRoot, projectName, chooseFolder }: { 
     </section>}
     {selection && <section className="video-inspector" inert={!!busy}><div className="video-inspector-title"><div><small>片段属性</small><h2>{selection.lane === 'video' ? '视频片段' : selection.lane === 'source' ? '原视频音频' : selection.lane === 'visual' ? (selectedVisual?.type === 'title' ? '动态艺术字' : '附加文字') : '附加音频'}</h2></div><button className="video-icon-button" onClick={() => setSelection(null)} title="关闭" aria-label="关闭属性编辑"><X size={16} /></button></div><div className="video-inspector-fields">{selection.lane === 'video' && selectedShot && <><div className="video-inspector-cover">{selectedSource?.thumb && <img src={selectedSource.thumb} alt="所选镜头" />}<strong>{selectedShot.role || selectedSource?.name}</strong><small>{selectedSource?.name} · {length(selectedShot).toFixed(1)} 秒</small>{selectedShot.reason && <p>{selectedShot.reason}</p>}</div><label>原片开始 <input type="number" min={0} max={selectedShot.end - 0.2} step="0.1" value={selectedShot.start} onChange={(e) => updateShot(selectedShot.id, { start: Number(e.target.value) })} /> 秒</label><label>原片结束 <input type="number" min={selectedShot.start + 0.2} max={selectedSource?.duration} step="0.1" value={selectedShot.end} onChange={(e) => updateShot(selectedShot.id, { end: Number(e.target.value) })} /> 秒</label><button className="video-button" onClick={() => moveShot(project.shots.indexOf(selectedShot), -1)} disabled={project.shots[0].id === selectedShot.id}>前移</button><button className="video-button" onClick={() => moveShot(project.shots.indexOf(selectedShot), 1)} disabled={project.shots.at(-1)?.id === selectedShot.id}>后移</button><button className="video-button danger" onClick={() => { update({ shots: project.shots.filter((s) => s.id !== selectedShot.id) }); setSelection(null) }}><Trash2 size={14} />删除</button></>}{selection.lane === 'source' && selectedShot && <><strong>{selectedSource?.name} · 原声</strong><label>片段音量 <input type="range" min="0" max="2" step="0.05" value={selectedShot.sourceVolume ?? 1} onChange={(e) => updateShot(selectedShot.id, { sourceVolume: Number(e.target.value) })} /> {Math.round((selectedShot.sourceVolume ?? 1) * 100)}%</label><button className="video-button" onClick={() => update({ audioMode: project.audioMode === 'mute' ? 'keep' : 'mute' })}>{project.audioMode === 'mute' ? '开启原声轨道' : '静音原声轨道'}</button></>}{selection.lane === 'visual' && selectedVisual && <><label className="wide">{selectedVisual.type === 'title' ? '主标题' : '文字'} <input maxLength={selectedVisual.type === 'title' ? 8 : 80} value={selectedVisual.text} onChange={(e) => updateVisual(selectedVisual.id, { text: e.target.value })} /></label>{selectedVisual.type === 'title' && <>
   <label className="wide">副标题 <input maxLength={22} value={selectedVisual.subtitle || ''} onChange={e => updateVisual(selectedVisual.id, { subtitle: e.target.value })} /></label>
-  {!selectedVisual.variant && <label>艺术风格 <select aria-label="艺术风格" value={selectedVisual.style || 'poetic'} onChange={e => updateVisual(selectedVisual.id, { style: e.target.value as VideoTitleStyle })}><option value="kinetic">棱镜金属</option><option value="pop">撞色拼贴</option><option value="ink">泼墨劲笔</option><option value="editorial">现代清透</option><option value="youth">青春色块</option><option value="brush">书法写意</option><option value="poetic">疏朗诗意</option><option value="city">城市分栏</option></select></label>}
+  {!selectedVisual.variant && <label>艺术风格 <select aria-label="艺术风格" value={selectedVisual.style || 'kinetic'} onChange={e => updateVisual(selectedVisual.id, { style: e.target.value as VideoTitleStyle })}>{Object.entries(videoStyles).map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}</select></label>}
   <label>画面位置 <select aria-label="画面位置" value={selectedVisual.position || 'top'} onChange={e => updateVisual(selectedVisual.id, { position: e.target.value as VideoVisualOverlay['position'] })}><option value="top">上方</option><option value="center">居中</option><option value="bottom">下方</option></select></label>
   <label>点缀颜色 <input type="color" value={selectedVisual.accent || '#e2d7b5'} onChange={e => updateVisual(selectedVisual.id, { accent: e.target.value })} /></label>
   <p className="video-title-hint">保留动态入场与退场。编辑后点击「应用修改」更新预览和导出视频。</p>
