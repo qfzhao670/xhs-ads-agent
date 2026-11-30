@@ -158,7 +158,7 @@ function sanitizeShots(shots, sources) {
     if (!source) throw new Error('分镜引用了不存在的素材')
     const start = clamp(shot.start, 0, source.duration - 0.2)
     const end = clamp(shot.end, start + 0.2, source.duration)
-    if (end - start < 0.2) throw new Error(`素材 ${source.name} 的剪辑区间过短`)
+    if (end - start < 0.2 - 1e-9) throw new Error(`素材 ${source.name} 的剪辑区间过短`)
     return { id: String(shot.id || id()), sourceId: source.id, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), cropX: clamp(shot.cropX ?? 0.5, 0, 1), cropY: clamp(shot.cropY ?? 0.5, 0, 1), sourceVolume: clamp(shot.sourceVolume ?? 1, 0, 2), caption: String(shot.caption || '').slice(0, 80), role: String(shot.role || '').slice(0, 80), reason: String(shot.reason || '').slice(0, 180), transition: TRANSITIONS.includes(shot.transition) ? shot.transition : undefined, locked: Boolean(shot.locked) }
   })
 }
@@ -167,6 +167,36 @@ function inferAspect(sources) {
   const portraitSeconds = sources.reduce((total, source) => total + (source.height > source.width ? source.duration : 0), 0)
   const landscapeSeconds = sources.reduce((total, source) => total + (source.width >= source.height ? source.duration : 0), 0)
   return portraitSeconds > landscapeSeconds ? '9:16' : '16:9'
+}
+
+// Validate before saving: a successful rough cut must cover every enabled source.
+// Retry with the model so timing and ordering remain editorial decisions.
+async function completeRoughCutPlan(plan, sources, previousShots, repair) {
+  const byId = new Map(sources.map(source => [source.id, source]))
+  const locked = previousShots.filter(shot => shot.locked && byId.has(shot.sourceId))
+  function validate(candidate) {
+    if (!Array.isArray(candidate?.shots)) throw new Error('模型未给出可用分镜')
+    if (candidate.shots.length > 100) throw new Error('分镜数量超过 100 个，请精简重复镜头并保留全部素材')
+    for (const shot of [...candidate.shots, ...locked]) {
+      const source = byId.get(shot?.sourceId)
+      if (!source) throw new Error('分镜引用了不存在或未启用的素材')
+      if (!Number.isFinite(shot.start) || !Number.isFinite(shot.end) || shot.start < 0 || shot.end > source.duration || shot.end - shot.start < 0.2 - 1e-9) {
+        throw new Error(`素材 ${source.name} 的剪辑区间无效，必须在原片范围内且至少 0.2 秒`)
+      }
+    }
+    const shots = sanitizeShots(candidate.shots, sources).filter(shot => !locked.some(item => item.sourceId === shot.sourceId && Math.min(item.end, shot.end) > Math.max(item.start, shot.start)))
+    for (const shot of locked) shots.splice(Math.min(previousShots.indexOf(shot), shots.length), 0, shot)
+    const missing = sources.filter(source => !shots.some(shot => shot.sourceId === source.id))
+    if (missing.length) throw new Error(`遗漏素材：${missing.map(source => `${source.name}（${source.id}）`).join('、')}`)
+    if (shots.length > 100) throw new Error('含锁定镜头的分镜数量超过 100 个')
+    return { shots, reason: candidate.reason }
+  }
+  try { return validate(plan) }
+  catch (error) {
+    const revised = await repair(error.message)
+    try { return validate(revised) }
+    catch (error) { throw new Error(`粗剪未通过全素材覆盖校验：${error.message}。未替换原剪辑，请重试。`) }
+  }
 }
 
 const TRANSITIONS = ['none', 'fade', 'wipeleft', 'slideup', 'wiperight', 'circleopen']
@@ -538,6 +568,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     const workspace = path.dirname(path.dirname(project.__projectFile))
     const sources = project.sources.filter((source) => source.enabled && source.duration > 0)
     if (!sources.length) throw new Error('请先选择可用的视频素材')
+    if (sources.length > 100) throw new Error('每段素材都需要入片，单个工程最多支持 100 段参与粗剪的素材')
     if (active.has(projectId)) throw new Error('这个视频工程正在处理')
     active.set(projectId, true)
     try {
@@ -623,12 +654,13 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
       }
       progress(event, 'planning', 0, sources.length, '正在比较素材并规划分镜', { kind: 'planning-start' })
       for (let index = 0; index < sources.length; index++) progress(event, 'planning', index + 1, sources.length, `已纳入 ${sources[index].name} 的画面理解`, { kind: 'planning-source', sourceId: sources[index].id, sourceName: sources[index].name, thumbnail: sources[index].thumb, insight: sources[index].summary.split('\n')[0]?.slice(0, 140) })
-      const lockedShots = project.shots.filter((shot) => shot.locked)
+      const lockedShots = project.shots.filter((shot) => shot.locked && sources.some(source => source.id === shot.sourceId))
       let lastReason = ''
       let lastReasonAt = 0
       const lastShotDraft = new Map()
       const lastShotAt = new Map()
-      const planning = await askModel(settings, `你要在用户没有填写任何制作要求的情况下，依据素材内容自动完成宣传视频粗剪。先识别这些素材共同能表达的主题，再选出信息清晰、画面质量较好的自然片段，安排一个容易理解的开头、主体和结尾；素材不足时可以更短，不要为凑时长重复画面。只依据可见内容，不推断品牌、人物身份、活动性质或宣传承诺。画幅：${project.aspect}。素材：${JSON.stringify(sources.map((source) => ({ id: source.id, name: source.name, duration: source.duration, mustInclude: source.mustInclude, summary: source.summary })))}。已锁定镜头：${JSON.stringify(lockedShots)}。时长由有效内容决定，不设固定秒数，不强制用完素材。尽量使用 mustInclude 素材，避免重复已锁定区间。只返回 JSON，先写 shots 数组再写 reason：{"shots":[{"sourceId":"素材id","start":0,"end":3.5,"role":"不超过12个汉字的镜头名称","reason":"选择原因","caption":"可选短字幕；没有确切依据时留空"}],"reason":"简短说明自动选择的主题与建议时长"}。每个片段必须在对应素材时长内。`, false, (_chunk, raw) => {
+      const planningPrompt = `你要在用户没有填写任何制作要求的情况下，依据素材内容自动完成宣传视频粗剪。先识别这些素材共同能表达的主题，再选出信息清晰、画面质量较好的自然片段，安排一个容易理解的开头、主体和结尾；素材不足时可以更短，不要为凑时长重复画面。只依据可见内容，不推断品牌、人物身份、活动性质或宣传承诺。画幅：${project.aspect}。素材：${JSON.stringify(sources.map((source) => ({ id: source.id, name: source.name, duration: source.duration, summary: source.summary, frameInsights: source.frameInsights })))}。已锁定镜头：${JSON.stringify(lockedShots)}。硬性要求：列出的每段素材必须至少选取一个有效片段，不能遗漏任何 sourceId；已有锁定镜头所覆盖的素材视为已选。由你根据画面内容决定每段素材的截取位置、片段时长和整体排列顺序，不要求使用完整原片，不统一截取开头，也不平均分配时长。总时长随有效内容自然变化，不得为了缩短成片而丢弃素材。保留已锁定镜头，避免重复其区间，返回的 shots 仅包含非锁定镜头，系统会合并锁定镜头。合并后的镜头总数不超过 100。只返回 JSON，先写 shots 数组再写 reason：{"shots":[{"sourceId":"素材id","start":0,"end":3.5,"role":"不超过12个汉字的镜头名称","reason":"选择原因","caption":"可选短字幕；没有确切依据时留空"}],"reason":"简短说明自动选择的主题与建议时长"}。每个片段必须在对应素材时长内，end 大于 start 且至少持续 0.2 秒，提交前逐一检查所有素材均已覆盖。`
+      const planning = await askModel(settings, planningPrompt, false, (_chunk, raw) => {
         const partial = partialJsonArrayObjects(raw, 'shots')
         for (const [shotIndex, current] of partial.entries()) {
           if (shotIndex >= 100) break
@@ -651,12 +683,11 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
         if (reason && reason !== lastReason && (Date.now() - lastReasonAt > 80 || reason.length - lastReason.length > 24)) { lastReason = reason; lastReasonAt = Date.now(); progress(event, 'planning', 0, sources.length, '正在生成分镜方案', { kind: 'planning-stream', insight: reason }) }
       })
       if (planning.reason && String(planning.reason) !== lastReason) progress(event, 'planning', 0, sources.length, '正在生成分镜方案', { kind: 'planning-stream', insight: String(planning.reason).slice(0, 500) })
-      if (!Array.isArray(planning.shots) || !planning.shots.length) throw new Error('模型未给出可用分镜，请修改目标后重试')
-      const generated = sanitizeShots(planning.shots, sources).filter((shot) => !lockedShots.some((locked) => locked.sourceId === shot.sourceId && Math.min(locked.end, shot.end) - Math.max(locked.start, shot.start) > 0.5))
-      for (const locked of lockedShots) generated.splice(Math.min(project.shots.indexOf(locked), generated.length), 0, locked)
-      for (const source of sources.filter((item) => item.mustInclude && !generated.some((shot) => shot.sourceId === item.id))) {
-        generated.push(sanitizeShots([{ sourceId: source.id, start: 0, end: Math.min(source.duration, 3), role: '用户必选素材', reason: '用户指定必须出现', caption: '' }], sources)[0])
-      }
+      const completed = await completeRoughCutPlan(planning, sources, project.shots, async (issue) => {
+        progress(event, 'planning', 0, sources.length, '正在补齐素材并重新校验分镜', { kind: 'planning-stream', insight: issue })
+        return askModel(settings, `${planningPrompt}\n上一版分镜未通过校验：${issue}。上一版：${JSON.stringify(planning)}。请修正并返回完整分镜方案（不是仅返回补充镜头），结合所有素材的画面理解重新安排截取位置、时长和顺序。必须保留全部素材覆盖。`)
+      })
+      const generated = completed.shots
       delete project.polish
       project.editProtected = false
       project.audioClips = project.audioClips.filter(clip => clip.id !== 'polish-score')
@@ -668,7 +699,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
         cursor += shot.end - shot.start
         return shot.caption.trim() ? [{ id: id(), type: 'text', text: shot.caption.trim(), start, end: cursor }] : []
       })
-      project.durationReason = String(planning.reason || '根据有效画面和叙事完整度规划').slice(0, 500)
+      project.durationReason = String(completed.reason || '每段素材至少选取一个有效片段，根据画面内容规划时长与顺序').slice(0, 500)
       project.version += 1
       project.status = 'planned'
       await save(project)
@@ -940,4 +971,4 @@ async function render(project, folder, event, progress, overlays = []) {
   return project
 }
 
-module.exports = { registerVideoHandlers, sanitizeShots, inferAspect }
+module.exports = { registerVideoHandlers, sanitizeShots, inferAspect, completeRoughCutPlan }

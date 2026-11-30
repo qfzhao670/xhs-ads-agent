@@ -23,7 +23,7 @@ export default function VideoUploadDialog({ files, addFiles, removeFile, chooseF
   return <div className="video-cache-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
     <section className="video-upload-dialog" role="dialog" aria-modal="true" aria-labelledby="video-upload-title">
       <header className="video-upload-header">
-        <div><span className="video-upload-step">准备素材 <b>01 / 02</b></span><h2 id="video-upload-title">选好画面，再开始剪辑</h2><p>先检查视频列表。点击开始剪辑后才会分析画面并生成预览。</p></div>
+        <div><span className="video-upload-step">准备素材 <b>01 / 02</b></span><h2 id="video-upload-title">选好画面，再开始剪辑</h2><p>每段素材至少选取一个有效片段，由 AI 决定截取位置、时长和排列顺序。</p></div>
         <button className="video-icon-button" onClick={close} aria-label="关闭上传窗口"><X size={18} /></button>
       </header>
       <div className="video-upload-body">
