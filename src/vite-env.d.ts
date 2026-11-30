@@ -27,6 +27,8 @@ interface Window {
     saveVideoProject(id: string, changes: Partial<VideoProject>): Promise<VideoResult>
     generateVideo(id: string): Promise<VideoResult>
     renderVideo(id: string, overlays: Array<{ id: string; dataUrl: string }>): Promise<VideoResult>
+    polishVideo(id: string, overlays: Array<{ id: string; dataUrl: string }>): Promise<VideoResult>
+    restoreVideoOriginal(id: string): Promise<VideoResult>
     exportVideo(id: string): Promise<VideoResult>
     onVideoProgress(callback: (payload: VideoProgress) => void): () => void
     extractMaterial(filePaths: string[]): Promise<ApiResult>
@@ -86,12 +88,14 @@ type AssetKind = 'keywords' | 'references' | 'rules'
 type VideoSource = { id: string; hash?: string; path: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; enabled: boolean; mustInclude?: boolean; summary: string; thumb: string; cached?: boolean; frameInsights?: VideoFrameInsight[]; frames: Array<{ at: number; file: string }> }
 type VideoTransition = 'none' | 'fade' | 'wipeleft' | 'slideup' | 'wiperight' | 'circleopen'
 type VideoShot = { id: string; sourceId: string; start: number; end: number; cropX?: number; cropY?: number; sourceVolume?: number; transition?: VideoTransition; caption: string; role: string; reason: string; locked: boolean }
-type VideoVisualOverlay = { id: string; type: 'text'; text: string; start: number; end: number }
+type VideoTitleStyle = 'youth' | 'brush' | 'poetic' | 'city'
+type VideoVisualOverlay = { id: string; type: 'text' | 'title'; text: string; start: number; end: number; subtitle?: string; style?: VideoTitleStyle; position?: 'top' | 'center' | 'bottom'; accent?: string }
 type VideoAudioClip = { id: string; path: string; name: string; start: number; trimStart: number; duration: number; volume: number }
 type VideoFrameInsight = { at: number; scene: string; action: string; quality: string; recommendation: string; scope?: 'frame' | 'segment' }
 type VideoCachedFrame = { at: number; thumbnail: string; insight: VideoFrameInsight | null }
 type VideoMaterial = { hash: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; summary: string; thumb: string; frameCount: number; updatedAt: string }
-type VideoProject = { id: string; name: string; brief: string; aspect: '16:9' | '9:16'; audioMode?: 'mute' | 'keep'; motionTransitions?: boolean; sources: VideoSource[]; shots: VideoShot[]; visualOverlays: VideoVisualOverlay[]; audioClips: VideoAudioClip[]; durationReason?: string; status: string; updatedAt: string; previewVersion: number; version: number }
+type VideoPolish = { title: { title: string; subtitle: string; style: 'youth' | 'brush' | 'poetic' | 'city'; duration: number; enabled: boolean; position: string }; notes: string[]; createdAt: string; originalDuration: number }
+type VideoProject = { editProtected?: boolean; polish?: VideoPolish; id: string; name: string; brief: string; aspect: '16:9' | '9:16'; audioMode?: 'mute' | 'keep'; motionTransitions?: boolean; sources: VideoSource[]; shots: VideoShot[]; visualOverlays: VideoVisualOverlay[]; audioClips: VideoAudioClip[]; durationReason?: string; status: string; updatedAt: string; previewVersion: number; version: number }
 type VideoResult = { ok: boolean; error?: string; project?: VideoProject; projects?: Array<{ id: string; name: string; updatedAt: string; duration: number }>; materials?: VideoMaterial[]; material?: VideoMaterial; frames?: VideoCachedFrame[]; nextOffset?: number; deletedId?: string; deletedHash?: string; detachedProjects?: number; errors?: string[]; reused?: number; savedPath?: string; files?: Array<{ path: string; name: string; size: number; duration?: number; width?: number; height?: number; thumb?: string; cacheHit?: boolean; error?: string; loading?: boolean }> }
 type VideoProgressShot = { id: string; sourceName: string; thumbnail: string; start: number; end: number; role: string; reason: string }
 type VideoProgress = { phase: string; kind?: string; current: number; total: number; label: string; sourceId?: string; sourceName?: string; sourceHash?: string; sourceIndex?: number; sourceTotal?: number; sourceDuration?: number; thumbnail?: string; insight?: string; frameCount?: number; frameIndex?: number; frameAt?: number; frameInsight?: VideoFrameInsight; shotIndex?: number; shotTotal?: number; shot?: VideoProgressShot; shotDraft?: { sourceId: string; start: number; end: number; role: string; reason: string }; reused?: boolean }

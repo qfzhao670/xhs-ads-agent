@@ -2473,8 +2473,8 @@ app.whenReady().then(() => {
   protocol.handle('xhs-video', (request) => {
     const url = new URL(request.url)
     const parts = url.pathname.split('/').filter(Boolean)
-    if (url.hostname !== 'preview' || parts.length !== 2 || !/^[a-f0-9-]{36}$/.test(parts[0]) || parts[1] !== 'preview.mp4') return new Response('Not found', { status: 404 })
-    const file = path.join(videoRoot(), parts[0], 'preview.mp4')
+    if (url.hostname !== 'preview' || parts.length !== 2 || !/^[a-f0-9-]{36}$/.test(parts[0]) || !['preview.mp4', 'original.mp4'].includes(parts[1])) return new Response('Not found', { status: 404 })
+    const file = path.join(videoRoot(), parts[0], parts[1])
     let size
     try { size = fs.statSync(file).size } catch { return new Response('Not found', { status: 404 }) }
     const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '')

@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('workshop', {
   saveVideoProject: (id, changes) => ipcRenderer.invoke('video:save', id, changes),
   generateVideo: (id) => ipcRenderer.invoke('video:generate', id),
   renderVideo: (id, overlays) => ipcRenderer.invoke('video:render', id, overlays),
+  polishVideo: (id, overlays) => ipcRenderer.invoke('video:polish', id, overlays),
+  restoreVideoOriginal: (id) => ipcRenderer.invoke('video:restore-original', id),
   exportVideo: (id) => ipcRenderer.invoke('video:export', id),
   onVideoProgress: (callback) => {
     const listener = (_event, payload) => callback(payload)

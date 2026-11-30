@@ -4,6 +4,8 @@ const fs = require('node:fs/promises')
 const fsSync = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const { normalizePlan, applyPlan, migrateTitleTrack, syncTitleMetadata } = require('./video-polish.cjs')
+const { renderTitleFrames } = require('./video-title.cjs')
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv'])
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number(n) || 0))
@@ -184,6 +186,15 @@ function sanitizeVisuals(items, duration) {
   return items.slice(0, 100).flatMap((item) => {
     const start = clamp(item.start, 0, duration)
     const end = clamp(item.end, 0, duration)
+    if (item.type === 'title') {
+      if (!String(item.text || '').trim()) throw new Error('片头主标题不能为空')
+      if (end - start < 0.2) throw new Error('动态片头时长至少为 0.2 秒')
+      return [{ id: String(item.id || id()), type: 'title', text: [...String(item.text).trim()].slice(0, 8).join(''),
+        subtitle: [...String(item.subtitle || '').trim()].slice(0, 22).join(''),
+        style: ['youth','brush','poetic','city'].includes(item.style) ? item.style : 'poetic',
+        position: ['top','center','bottom'].includes(item.position) ? item.position : 'top',
+        accent: /^#[0-9a-f]{6}$/i.test(item.accent) ? item.accent : '#e2d7b5', start, end }]
+    }
     if (end - start < 0.2 || !String(item.text || '').trim()) return []
     return [{ id: String(item.id || id()), type: 'text', text: String(item.text).slice(0, 80), start, end }]
   })
@@ -264,6 +275,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     project.visualOverlays ||= []
     project.audioClips ||= []
     project.motionTransitions ??= false
+    migrateTitleTrack(project)
     delete project.introTitle
     const workspace = path.dirname(path.dirname(file))
     for (const source of project.sources || []) if (source.hash) {
@@ -473,8 +485,10 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     return importVideoFiles(event, projectId, selection.canceled ? [] : selection.filePaths)
   }))
   ipcMain.handle('video:save', (_event, projectId, changes) => withErrors(async () => {
+    if(active.has(projectId))throw new Error('视频正在处理，完成后再保存')
     const project = await load(projectId)
     const previousRenderSettings = JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots])
+    if (changes.editProtected === true) project.editProtected = true
     if (typeof changes.name === 'string') project.name = changes.name.trim().slice(0, 80) || project.name
     if (typeof changes.brief === 'string') project.brief = changes.brief.trim().slice(0, 1500)
     if (changes.aspect === '16:9' || changes.aspect === '9:16') project.aspect = changes.aspect
@@ -487,11 +501,13 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     if (Array.isArray(changes.shots)) project.shots = sanitizeShots(changes.shots, project.sources)
     if (Array.isArray(changes.visualOverlays)) project.visualOverlays = sanitizeVisuals(changes.visualOverlays, timelineDuration(project))
     if (Array.isArray(changes.audioClips)) project.audioClips = sanitizeAudio(changes.audioClips, timelineDuration(project))
+    syncTitleMetadata(project)
     if (previousRenderSettings !== JSON.stringify([project.aspect, project.audioMode, project.motionTransitions, project.visualOverlays, project.audioClips, project.shots])) { project.version += 1; project.status = 'edited' }
     await save(project)
     return { project }
   }))
   ipcMain.handle('video:select-music', (_event, projectId) => withErrors(async () => {
+    if(active.has(projectId))throw new Error('视频正在处理，完成后再添加音频')
     const project = await load(projectId)
     const selection = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: '音频', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac'] }] })
     if (selection.canceled) return { project }
@@ -634,6 +650,9 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
       for (const source of sources.filter((item) => item.mustInclude && !generated.some((shot) => shot.sourceId === item.id))) {
         generated.push(sanitizeShots([{ sourceId: source.id, start: 0, end: Math.min(source.duration, 3), role: '用户必选素材', reason: '用户指定必须出现', caption: '' }], sources)[0])
       }
+      delete project.polish
+      project.editProtected = false
+      project.audioClips = project.audioClips.filter(clip => clip.id !== 'polish-score')
       project.shots = generated
       let cursor = 0
       project.visualOverlays = generated.flatMap((shot, index) => {
@@ -649,6 +668,88 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
       generated.forEach((shot, index) => { const source = sources.find((item) => item.id === shot.sourceId); progress(event, 'planning', index + 1, generated.length, `已排定第 ${index + 1} 个镜头`, { kind: 'plan-shot', shotIndex: index, shotTotal: generated.length, shot: { id: shot.id, sourceName: source?.name || '', thumbnail: source?.thumb || '', start: shot.start, end: shot.end, role: shot.role, reason: shot.reason } }) })
       progress(event, 'planning', generated.length, generated.length, `已规划 ${generated.length} 个镜头 · ${Math.round(timelineDuration(project))} 秒`, { kind: 'planning-done', insight: project.durationReason })
       return { project }
+    } finally { active.delete(projectId) }
+  }))
+  ipcMain.handle('video:polish', (event, projectId, overlays = []) => withErrors(async () => {
+    if (active.has(projectId)) throw new Error('这个视频工程正在处理')
+    const original = await load(projectId)
+    if (!original.shots.length) throw new Error('请先完成粗剪')
+    if (original.previewVersion !== original.version || !original.previewVersion) throw new Error('请先应用修改，再精修')
+    active.set(projectId, true)
+    const folder = path.dirname(original.__projectFile)
+    const staging = path.join(folder, `polish-${id()}`)
+    try {
+      await fs.mkdir(staging, { recursive: true })
+      progress(event, 'polishing', 1, 5, '正在分析开场构图与文字，设计片头')
+      const mayReorder = !original.editProtected && !original.visualOverlays.length && !original.audioClips.length && !original.shots.some(shot => shot.locked)
+      const candidates = original.shots.slice(0, mayReorder ? 4 : 1)
+      const content = [{ type: 'text', text: `为当前宣传视频做精修。仅依据画面及已有描述，生成精炼、不夸大的中文片头。不要猜测地点、机构名。为画面选择精致的艺术字风格：youth青春色块、brush书法、poetic疏朗诗意、city城市分栏。选择最有吸引力且有文字留白的开场镜头openingShotId，检查这个候选镜头是否已有大标题existingTitle；动态艺术字必须生成，existingTitle仅作为位置避让依据，不能跳过片头。人物脸部和已有标志要避让。位置position为top/center/bottom。title为4至8字，subtitle不超过22字。transitions仅在地点时间明显改变时fade，否则none。返回JSON：{"title":"","subtitle":"","style":"poetic","position":"top","existingTitle":false,"openingShotId":"","transitions":[{"shotId":"","effect":"none"}],"reason":""}。用户编辑轨道存在时将保留首镜头不重排，请此时只为第一个镜头判断标题和位置。镜头：${JSON.stringify(original.shots.map(shot=>({id:shot.id,role:shot.role,reason:shot.reason,locked:shot.locked})))}。已有文字或音频：${Boolean(original.visualOverlays.length || original.audioClips.length || original.shots.some(s=>s.locked))}` }]
+      for (let index=0;index<candidates.length;index++) {
+        const shot=candidates[index], source=original.sources.find(x=>x.id===shot.sourceId)
+        content.push({type:'text',text:`候选镜头 ${shot.id}：${source.summary?.slice(0,900)||shot.role}`})
+        for (const fraction of [.05,.3,.65]) {
+          const frame=path.join(staging, `candidate-${index}-${fraction}.jpg`)
+          await command('ffmpeg',['-hide_banner','-loglevel','error','-ss',String(shot.start+(shot.end-shot.start)*fraction),'-i',source.path,'-frames:v','1','-vf','scale=640:-2','-y',frame])
+          content.push({type:'image_url',image_url:{url:await imageData(frame)}})
+        }
+      }
+      const raw=await askModel(await getSettings(),content,true)
+      const plan=normalizePlan(raw,original)
+      // Only analyzed candidates can become the opening.
+      if(!candidates.some(s=>s.id===plan.openingShotId)) { plan.openingShotId=original.shots[0].id; }
+      const refined=applyPlan(original,plan)
+      Object.defineProperty(refined,'__projectFile',{value:original.__projectFile})
+      const total=timelineDuration(refined)
+      refined.polish.originalDuration=original.polish?.originalDuration || timelineDuration(original)
+      refined.polish.notes.push('已制作动态艺术字片头')
+      if (refined.polish.title.duration > refined.shots[0].end - refined.shots[0].start) refined.polish.notes.push('片头跨开场镜头连续呈现')
+      progress(event,'polishing',2,5,'正在设计动态艺术字的入场与排版')
+      refined.polish.notes.push('1080p 高质量成片')
+      progress(event,'polishing',3,5,'正在逐帧制作片头并合成高清成片')
+      const relay=(ev,phase,current,count,label,details)=>progress(ev,'polishing',3+(count?current/count:0),5,label,details)
+      await render(refined,staging,event,relay,overlays)
+      progress(event,'polishing',4,5,'正在检查成片并保存原版')
+      const probe=JSON.parse(await command('ffprobe',['-v','error','-show_entries','format=duration:stream=width,height','-of','json',path.join(staging,'preview.mp4')]))
+      if(Math.abs(Number(probe.format.duration)-total)>.3)throw new Error('精修视频时长校验失败，已保留原版')
+      if(!original.polish) {
+        await fs.copyFile(path.join(folder,'preview.mp4'),path.join(folder,'original.mp4'))
+        await writeJson(path.join(folder,'polish-original.json'),original)
+      }
+      // Render in isolation. Keep rollback copies until both media and metadata commit.
+      await fs.copyFile(path.join(folder,'preview.mp4'),path.join(staging,'rollback.mp4'))
+      try {
+        await fs.copyFile(path.join(staging,'preview.mp4'),path.join(folder,'preview-next.mp4'))
+        await fs.rename(path.join(folder,'preview-next.mp4'),path.join(folder,'preview.mp4'))
+        await save(refined)
+      } catch(error) {
+        await fs.copyFile(path.join(staging,'rollback.mp4'),path.join(folder,'preview.mp4'))
+        await save(original);throw error
+      }
+      progress(event,'polishing',5,5,'精修完成，可以对比原版')
+      return {project:refined}
+    } finally { active.delete(projectId);await fs.rm(staging,{recursive:true,force:true}) }
+  }))
+  ipcMain.handle('video:restore-original', (_event, projectId) => withErrors(async () => {
+    if(active.has(projectId))throw new Error('请等待当前操作完成')
+    active.set(projectId,true)
+    try {
+      const current=await load(projectId)
+      if(!current.polish)throw new Error('没有可恢复的原版')
+      const folder=path.dirname(current.__projectFile)
+      const original=JSON.parse(await fs.readFile(path.join(folder,'polish-original.json'),'utf8'))
+      for (const source of original.sources) await fs.access(source.path)
+      for (const clip of original.audioClips) await fs.access(clip.path)
+      Object.defineProperty(original,'__projectFile',{value:current.__projectFile})
+      original.version=current.version+1;original.previewVersion=original.version
+      const rollback=path.join(folder,'restore-rollback.mp4')
+      await fs.copyFile(path.join(folder,'preview.mp4'),rollback)
+      try {
+        await fs.copyFile(path.join(folder,'original.mp4'),path.join(folder,'preview-next.mp4'))
+        await fs.rename(path.join(folder,'preview-next.mp4'),path.join(folder,'preview.mp4'))
+        await save(original)
+      } catch(error) { await fs.copyFile(rollback,path.join(folder,'preview.mp4'));await save(current);throw error }
+      finally { await fs.rm(rollback,{force:true}) }
+      return {project:original}
     } finally { active.delete(projectId) }
   }))
   ipcMain.handle('video:render', (event, projectId, overlays = []) => withErrors(async () => {
@@ -673,8 +774,8 @@ async function render(project, folder, event, progress, overlays = []) {
   const temp = path.join(folder, 'render-parts')
   await fs.mkdir(temp, { recursive: true })
   const sourceMap = new Map(project.sources.map((source) => [source.id, source]))
-  const width = project.aspect === '9:16' ? 720 : 1280
-  const height = project.aspect === '9:16' ? 1280 : 720
+  const width = project.aspect === '9:16' ? (project.polish ? 1080 : 720) : (project.polish ? 1920 : 1280)
+  const height = project.aspect === '9:16' ? (project.polish ? 1920 : 1280) : (project.polish ? 1080 : 720)
   const lines = []
   const overlayImages = new Map(Array.isArray(overlays) ? overlays.map((item) => [item.id, item.dataUrl]) : [])
   project.shots.forEach((shot, index) => { const source = sourceMap.get(shot.sourceId); progress(event, 'rendering', 0, project.shots.length, '正在准备剪辑序列', { kind: 'plan-shot', shotIndex: index, shotTotal: project.shots.length, shot: { id: shot.id, sourceName: source?.name || '', thumbnail: source?.thumb || '', start: shot.start, end: shot.end, role: shot.role, reason: shot.reason } }) })
@@ -690,7 +791,7 @@ async function render(project, folder, event, progress, overlays = []) {
     const useOriginal = source.hasAudio && project.audioMode === 'keep'
     if (!useOriginal) args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000')
     args.push('-vf', frameFilter, '-map', '0:v:0')
-    args.push('-t', String(duration), '-map', useOriginal ? '0:a:0' : '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-c:a', 'aac', '-af', `volume=${clamp(shot.sourceVolume ?? 1, 0, 2)}`, '-ar', '48000', '-ac', '2', '-b:a', '128k', '-y', output)
+    args.push('-t', String(duration), '-map', useOriginal ? '0:a:0' : '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', project.polish ? '18' : '27', '-c:a', 'aac', '-af', `volume=${clamp(shot.sourceVolume ?? 1, 0, 2)}`, '-ar', '48000', '-ac', '2', '-b:a', '128k', '-y', output)
     await command('ffmpeg', args)
     lines.push(`file '${output.replace(/'/g, "'\\''")}'`)
     progress(event, 'rendering', index + 1, project.shots.length, `第 ${index + 1} 个镜头已剪好`, { kind: 'render-shot', shotIndex: index, shotTotal: project.shots.length })
@@ -719,7 +820,7 @@ async function render(project, folder, event, progress, overlays = []) {
       audio = `a${index}`
       elapsed += project.shots[index].end - project.shots[index].start - overlap
     }
-    args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', `[${audio}]`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-y', combined)
+    args.push('-filter_complex', filters.join(';'), '-map', `[${video}]`, '-map', `[${audio}]`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', project.polish ? '18' : '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-y', combined)
     await command('ffmpeg', args)
   } else {
     const list = path.join(temp, 'clips.txt')
@@ -727,12 +828,26 @@ async function render(project, folder, event, progress, overlays = []) {
     await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-y', combined])
   }
   const total = timelineDuration(project)
-  const visuals = (project.visualOverlays || []).filter((item) => item.text.trim() && overlayImages.has(item.id))
-  const audio = (project.audioClips || []).filter((item) => item.start < total && item.duration > 0.2)
+  let baseVideo = combined
+  // Animated titles are authored visual clips, with their own placement and timing.
+  syncTitleMetadata(project)
+  const titles = (project.visualOverlays || []).filter(item => item.type === 'title' && item.start < total && item.end > item.start)
+  for (const [index, item] of titles.entries()) {
+    const polished = path.join(temp, `title-composite-${index}.mp4`)
+    const title = { ...item, title: item.text, duration: Math.min(item.end, total) - item.start }
+    const frames = await renderTitleFrames(title, path.join(temp, `title-frames-${index}`), width, height, (at,count) => progress(event,'polishing',at,count,'正在绘制动态艺术字'))
+    const filter = `[1:v]setpts=PTS-STARTPTS+${item.start}/TB[title];[0:v][title]overlay=0:0:eof_action=pass:repeatlast=0:enable='between(t,${item.start},${Math.min(item.end,total)})'[vout]`
+    await command('ffmpeg', ['-hide_banner','-loglevel','error','-i',baseVideo,'-framerate','30','-i',frames,
+      '-filter_complex',filter,'-map','[vout]','-map','0:a','-c:v','libx264','-preset','fast','-crf','18','-pix_fmt','yuv420p','-c:a','copy','-t',String(total),'-movflags','+faststart','-y',polished])
+    baseVideo = polished
+  }
+  const visuals = (project.visualOverlays || []).filter(item => item.type !== 'title' && item.text.trim() && overlayImages.has(item.id))
+  project.audioClips = (project.audioClips || []).filter(item => item.id !== 'polish-score')
+  const audio = project.audioClips.filter((item) => item.start < total && item.duration > 0.2)
   const preview = path.join(folder, 'preview.mp4')
   const pending = path.join(temp, 'preview-pending.mp4')
   if (visuals.length || audio.length) {
-    const args = ['-hide_banner', '-loglevel', 'error', '-i', combined]
+    const args = ['-hide_banner', '-loglevel', 'error', '-i', baseVideo]
     const filters = []
     let inputIndex = 1
     let videoLabel = '0:v'
@@ -744,7 +859,7 @@ async function render(project, folder, event, progress, overlays = []) {
       await fs.writeFile(overlayFile, Buffer.from(data.slice('data:image/png;base64,'.length), 'base64'))
       args.push('-loop', '1', '-i', overlayFile)
       const next = `v${index}`
-      filters.push(`[${videoLabel}][${inputIndex}:v]overlay=0:0:enable='between(t,${item.start},${item.end})'[${next}]`)
+      filters.push(`[${inputIndex}:v]scale=${width}:${height}[overlay${index}];[${videoLabel}][overlay${index}]overlay=0:0:enable='between(t,${item.start},${item.end})'[${next}]`)
       videoLabel = next
       inputIndex += 1
     }
@@ -760,16 +875,16 @@ async function render(project, folder, event, progress, overlays = []) {
       inputIndex += 1
     }
     if (audio.length) filters.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=first:dropout_transition=0[aout]`)
-    args.push('-filter_complex', filters.join(';'), '-map', visuals.length ? `[${videoLabel}]` : '0:v:0', '-map', audio.length ? '[aout]' : '0:a:0', '-c:v', visuals.length ? 'libx264' : 'copy', ...(visuals.length ? ['-preset', 'veryfast', '-crf', '24'] : []), '-c:a', audio.length ? 'aac' : 'copy', '-b:a', '160k', '-t', String(total), '-y', pending)
+    args.push('-filter_complex', filters.join(';'), '-map', visuals.length ? `[${videoLabel}]` : '0:v:0', '-map', audio.length ? '[aout]' : '0:a:0', '-c:v', visuals.length ? 'libx264' : 'copy', ...(visuals.length ? ['-preset', 'veryfast', '-crf', project.polish ? '18' : '24'] : []), '-c:a', audio.length ? 'aac' : 'copy', '-b:a', '160k', '-t', String(total), '-y', pending)
     progress(event, 'compositing', 0, 1, '正在合成视觉与音频轨道', { kind: 'mixing' })
     await command('ffmpeg', args)
-  } else await fs.copyFile(combined, pending)
+  } else await fs.copyFile(baseVideo, pending)
   await fs.rename(pending, preview)
   project.previewVersion = project.version
   project.status = 'ready'
   project.updatedAt = new Date().toISOString()
   await writeJson(path.join(folder, 'project.json'), project)
-  progress(event, 'done', 1, 1, '粗剪预览已完成')
+  progress(event, 'done', 1, 1, project.polish ? '精修预览已完成' : '粗剪预览已完成')
   return project
 }
 
