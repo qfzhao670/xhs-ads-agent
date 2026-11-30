@@ -4,7 +4,7 @@ const { normalizePlan, applyPlan, titleDuration } = require('./video-polish.cjs'
 const project = () => ({ shots: [{ id: 'a', start: 0, end: 4 }, { id: 'b', start: 4, end: 8 }], visualOverlays: [], audioClips: [], version: 2, motionTransitions: true })
 test('polish validates model fields without silently dropping the title', () => {
   const p = project(), plan = normalizePlan({ title: '<春>日自然里行走很长很长', style: 'script', position: 'outside', transitions: [null, { effect: 'evil', shotId: 'b' }] }, p)
-  assert.equal([...plan.title].length, 8); assert.equal(plan.style, 'poetic'); assert.equal(plan.position, 'top'); assert.equal(plan.duration, 4.5); assert.equal(plan.transitions[0].effect, 'none')
+  assert.equal([...plan.title].length, 8); assert.equal(plan.style, 'kinetic'); assert.equal(plan.position, 'center'); assert.equal(plan.duration, 2); assert.equal(plan.transitions[0].effect, 'none')
   assert.equal(plan.enabled, true); assert.equal(plan.openingShotId, 'a')
   assert.throws(() => normalizePlan({}, p), /标题/)
 })
@@ -21,7 +21,7 @@ test('existing text, missing or invalid opening IDs and short first shots still 
     const plan = normalizePlan({ title: '春日同行', existingTitle: true, openingShotId }, p)
     const result = applyPlan(p, plan)
     assert.equal(result.polish.title.enabled, true); assert.equal(result.shots[0].end, .7)
-    assert.ok(result.polish.title.duration > 2)
+    assert.equal(result.polish.title.duration, 2)
   }
 })
 test('very short projects fit title duration including overlaps', () => {
@@ -39,7 +39,7 @@ test('polish adds a real title clip and repeated polish replaces it without dupl
   const first = applyPlan(p, plan)
   assert.deepEqual(first.visualOverlays[0], { id:'polish-title', type:'title', text:plan.title, subtitle:plan.subtitle, style:plan.style, position:plan.position, accent:plan.accent, start:0, end:first.polish.title.duration })
   const second = applyPlan(first, plan)
-  assert.equal(second.visualOverlays.filter(item => item.type === 'title').length, 1)
+  assert.equal(second.visualOverlays.filter(item => item.id === 'polish-title').length, 1)
   assert.equal(second.polish.titleTrackVersion, 1)
 })
 test('legacy titles migrate once, preserve captions, and respect later edits or deletion', () => {
@@ -53,4 +53,11 @@ test('legacy titles migrate once, preserve captions, and respect later edits or 
   p.visualOverlays.shift(); migrateTitleTrack(p); syncTitleMetadata(p)
   assert.equal(p.polish.title.enabled, false); assert.equal(p.visualOverlays.length, 1)
   assert.equal(p.visualOverlays[0].text, '原字幕')
+})
+
+test('semantic title lines must join to the title and survive generation', () => {
+  const p = project()
+  const plan = normalizePlan({ title: '科技模型研学', titleLines: ['科技模型', '研学'], style: 'kinetic' }, p)
+  assert.deepEqual(applyPlan(p, plan).visualOverlays[0].lines, ['科技模型', '研学'])
+  assert.equal(normalizePlan({ title: '科技模型研学', titleLines: ['错误', '分行'] }, p).lines, undefined)
 })

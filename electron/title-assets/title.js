@@ -12,12 +12,42 @@ function letterRun(value, x, y, size, t, font, gap=5, reveal=false) {
  chars.forEach((char,i)=>{const p=rise(t,.15+i*.075,.65);ctx.save();ctx.globalAlpha*=p;ctx.translate(start+i*advance,y+(1-p)*25);if(reveal){ctx.beginPath();ctx.rect(-size*.7,-size*.7,size*1.4,size*1.4*p);ctx.clip()}text(char,0,0,size,font);ctx.restore()});
 }
 window.prepareTitle = async () => { await Promise.all([document.fonts.load('100px Brush'),document.fonts.load('100px Poem')]); await document.fonts.ready;return document.fonts.check('100px Brush')&&document.fonts.check('100px Poem') };
-window.drawTitle = (config, time, width, height) => {
+// A quiet editorial system: typography, a single accent, and local contrast only.
+function drawEditorial(config, time, h, portrait) {
+ const label=config.variant==='label', outro=config.variant==='outro';
+ const enter=ease(time/.55), leave=ease((config.duration-time)/.4);
+ const opacity=enter*leave, accent=config.accent||'#a9ddd8';
+ const font='"PingFang SC", "Microsoft YaHei", sans-serif';
+ const x=label?108:640;
+ const y=label?(config.position==='top'?h*.19:config.position==='center'?h*.5:h*.79):(config.position==='top'?h*.27:config.position==='bottom'?h*.72:h*.5);
+ const size=label?(portrait?65:48):outro?76:Math.min(portrait?126:106,920/Math.max(1,[...config.title].length));
+ const veil=ctx.createRadialGradient(label?380:640,y,20,label?380:640,y,label?520:690);
+ veil.addColorStop(0,`rgba(8,18,25,${label?.52:.38})`);veil.addColorStop(1,'rgba(8,18,25,0)');
+ ctx.globalAlpha=opacity;ctx.fillStyle=veil;ctx.fillRect(0,0,1280,h);
+ ctx.save();ctx.translate(0,(1-enter)*16);ctx.globalAlpha=opacity;
+ ctx.shadowColor='rgba(0,0,0,.3)';ctx.shadowBlur=14;ctx.shadowOffsetY=2;
+ if(label){
+   ctx.fillStyle=accent;ctx.fillRect(76,y-size*.48,3,size*.96*enter);
+   text(config.title,x,y,size,font,'#f7faf9','left');
+ }else{
+   const chars=[...config.title],gap=outro?7:9,advance=size+gap;
+   const start=640-(chars.length-1)*advance/2;
+   chars.forEach((char,i)=>{ctx.save();ctx.globalAlpha*=rise(time,i*.035,.48);text(char,start+i*advance,y,size,font,'#f7faf9');ctx.restore()});
+   ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+   line(610,y-size*.92,670,y-size*.92,enter,accent,3);
+   if(config.subtitle){ctx.globalAlpha*=rise(time,.18,.5);text(config.subtitle,640,y+size*.85,portrait?34:27,font,'#e0e8e7')}
+   if(outro)line(570,y+size*.85,710,y+size*.85,enter,'rgba(255,255,255,.5)',1);
+ }
+ ctx.restore();ctx.globalAlpha=1;
+}
+window.drawTitle = (config, time, width, height, encode = true) => {
  canvas.width=width;canvas.height=height;const scale=width/1280;const h=height/scale;ctx.scale(scale,scale);ctx.clearRect(0,0,1280,h);
- if(time<0||time>=config.duration)return canvas.toDataURL('image/png');
+ if(time<0||time>=config.duration)return encode ? canvas.toDataURL('image/png') : null;
+ if(['kinetic','pop','ink'].includes(config.style)){window.paintMotionDesign(config,time,h,height>width);return encode ? canvas.toDataURL('image/png') : null}
+ if(config.style==='editorial'||config.variant){drawEditorial(config,time,h,height>width);return encode ? canvas.toDataURL('image/png') : null}
  const speed=Math.max(1,2.8/config.duration); time*=speed;
  const d=config.duration*speed; const out=ease((d-time)/.55);
- const portrait=height>width;const y=h*(config.position==='top'?.27:config.position==='bottom'?.68:.48); const title=config.title; const subtitle=config.subtitle; const accent=config.accent||'#f4d08c';
+ const portrait=height>width;const y=h*(config.position==='top'?.27:config.position==='bottom'?.68:.5); const title=config.title; const subtitle=config.subtitle; const accent=config.accent||'#f4d08c';
  // A local contrast veil protects white lettering without flattening the whole image.
  const veil=ctx.createRadialGradient(640,y,20,640,y,portrait?560:600);veil.addColorStop(0,'rgba(8,18,29,.38)');veil.addColorStop(1,'rgba(8,18,29,0)');ctx.globalAlpha=rise(time)*out;ctx.fillStyle=veil;ctx.fillRect(0,0,1280,h);
  ctx.globalAlpha=out;ctx.save();ctx.translate(0,-12*(1-out));ctx.shadowColor='rgba(5,12,24,.38)';ctx.shadowBlur=12;ctx.shadowOffsetY=3;
@@ -47,5 +77,5 @@ window.drawTitle = (config, time, width, height) => {
    if(rest)letterRun(rest,left+leadSize+24+(chars.length-1)*(smallSize+8)/2,y+28,smallSize,time-.2,'Poem',8);
    line(560,y+128,720,y+128,rise(time,.6),accent,2);ctx.save();ctx.globalAlpha*=rise(time,.85);text(subtitle,640,y+175,portrait?32:26);ctx.restore();
  }
- ctx.restore();return canvas.toDataURL('image/png');
+ ctx.restore();return encode ? canvas.toDataURL('image/png') : null;
 };

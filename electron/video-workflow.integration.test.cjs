@@ -131,6 +131,20 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     assert.ok(info.streams.some((stream) => stream.codec_type === 'audio'))
     assert.ok(Number(info.format.duration) >= 3.1 && Number(info.format.duration) <= 3.3)
 
+    // Audio-only edits reuse all cuts and the assembled video.
+    const parts = path.join(root, '宣传视频', second.id, 'render-parts')
+    const cutFiles = ['000.mp4', '001.mp4', '002.mp4', 'combined.mp4', 'visual-composite.mp4'].map(name => path.join(parts, name))
+    const stamps = await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs))
+    await call('video:save', second.id, { audioClips: rendered.audioClips.map(clip => ({ ...clip, volume: .2 })) })
+    await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])
+    assert.deepEqual(await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs)), stamps)
+    // Changing one crop only invalidates that shot and downstream composites.
+    await call('video:save', second.id, { shots: rendered.shots.map((shot, index) => index === 1 ? { ...shot, cropX: .2 } : shot) })
+    await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])
+    const changed = await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs))
+    assert.equal(changed[0], stamps[0]); assert.equal(changed[2], stamps[2])
+    assert.notEqual(changed[1], stamps[1]); assert.notEqual(changed[3], stamps[3])
+
     await fs.cp(path.join(root, '宣传视频'), path.join(otherRoot, '宣传视频'), { recursive: true })
     selectedRoot = otherRoot
     const moved = (await call('video:get', second.id)).project

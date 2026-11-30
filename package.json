@@ -14,7 +14,8 @@
     "package": "npm run build && electron-builder --dir --config.electronDist=node_modules/electron/dist",
     "dist": "npm run build && electron-builder --config.electronDist=node_modules/electron/dist",
     "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "test:polish": "electron electron/video-polish.smoke.cjs"
+    "test:polish": "electron electron/video-polish.smoke.cjs",
+    "test:look": "electron electron/video-look.smoke.cjs"
   },
   "devDependencies": {
     "@types/node": "latest",
