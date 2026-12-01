@@ -718,7 +718,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     const staging = path.join(folder, `polish-${id()}`)
     try {
       await fs.mkdir(staging, { recursive: true })
-      progress(event, 'polishing', 1, 5, '正在分析全片构图、光线和运动，设计视觉方案')
+      progress(event, 'polishing', 1, 5, '正在分析全片构图、光线和运动，设计视觉方案', { polishStage: 0 })
       const mayReorder = !original.editProtected && !original.visualOverlays.length && !original.audioClips.length && !original.shots.some(shot => shot.locked)
       const candidates = original.shots.length <= 24 ? original.shots : [...original.shots.slice(0, 4), ...Array.from({ length: 20 }, (_, index) => original.shots[4 + Math.round((original.shots.length - 5) * index / 19)])]
       const content = [{ type: 'text', text: `你是高端动态海报与创意广告的视觉导演。为视频设计有艺术性、冲击力和节奏起伏的完整视觉包装，不能只做淡入小标题。画面允许大胆的立体字、撞色、笔触、切片和棱镜转场；统一风格，突出素材主题，保留观看实景的时间。不添加声音，不编造品牌、地点或数据。
@@ -730,6 +730,7 @@ look.palette为neutral/cool/warm。look.shots按shotId分别设计：motion为no
 镜头：${JSON.stringify(original.shots.map(shot=>({id:shot.id,role:shot.role,reason:shot.reason,locked:shot.locked})))}` }]
       for (let index=0;index<candidates.length;index++) {
         const shot=candidates[index], source=original.sources.find(x=>x.id===shot.sourceId)
+        progress(event, 'polishing', 1, 5, `正在读取第 ${index + 1} / ${candidates.length} 个候选镜头`, { polishStage: 0, shotIndex: original.shots.indexOf(shot), polishTaskCurrent: index, polishTaskTotal: candidates.length })
         content.push({type:'text',text:`候选镜头 ${shot.id}：${source.summary?.slice(0,900)||shot.role}`})
         for (const fraction of [.15,.7]) {
           const frame=path.join(staging, `candidate-${index}-${fraction}.jpg`)
@@ -737,6 +738,7 @@ look.palette为neutral/cool/warm。look.shots按shotId分别设计：motion为no
           content.push({type:'image_url',image_url:{url:await imageData(frame)}})
         }
       }
+      progress(event, 'polishing', 1, 5, '画面已读取，正在分析构图并设计视觉方案', { polishStage: 0 })
       const raw=await askModel(await getSettings(),content,true)
       const plan=normalizePlan(raw,original)
       // Only analyzed candidates can become the opening.
@@ -748,12 +750,12 @@ look.palette为neutral/cool/warm。look.shots按shotId分别设计：motion为no
       refined.polish.originalDuration=original.polish?.originalDuration || timelineDuration(original)
       refined.polish.notes.push('已制作动态艺术字片头')
       if (refined.polish.title.duration > refined.shots[0].end - refined.shots[0].start) refined.polish.notes.push('片头跨开场镜头连续呈现')
-      progress(event,'polishing',2,5,'正在编排立体艺术字、画面节奏与转场')
+      progress(event,'polishing',2,5,'正在编排立体艺术字、画面节奏与转场', { polishStage: 1 })
       refined.polish.notes.push('1080p 高质量成片')
-      progress(event,'polishing',3,5,'正在绘制动态海报并合成高清成片')
-      const relay=(ev,phase,current,count,label,details)=>progress(ev,'polishing',3+(count?current/count:0),5,label,details)
+      progress(event,'polishing',3,5,'正在绘制动态海报并合成高清成片', { polishStage: 2 })
+      const relay=(ev,phase,current,count,label,details)=>progress(ev,'polishing',3,5,label,{ ...details, polishStage: 2, ...((phase === 'polishing' || details?.kind === 'render-active') ? { polishTaskCurrent: current, polishTaskTotal: count } : {}) })
       await render(refined,staging,event,relay,overlays)
-      progress(event,'polishing',4,5,'正在检查成片并保存原版')
+      progress(event,'polishing',4,5,'正在检查成片并保存原版', { polishStage: 3 })
       const probe=JSON.parse(await command('ffprobe',['-v','error','-show_entries','format=duration:stream=width,height','-of','json',path.join(staging,'preview.mp4')]))
       if(Math.abs(Number(probe.format.duration)-total)>.3)throw new Error('精修视频时长校验失败，已保留原版')
       if(!original.polish) {
@@ -770,7 +772,7 @@ look.palette为neutral/cool/warm。look.shots按shotId分别设计：motion为no
         await fs.copyFile(path.join(staging,'rollback.mp4'),path.join(folder,'preview.mp4'))
         await save(original);throw error
       }
-      progress(event,'polishing',5,5,'精修完成')
+      progress(event,'polishing',5,5,'精修完成', { polishStage: 4 })
       return {project:refined}
     } finally { active.delete(projectId);await fs.rm(staging,{recursive:true,force:true}) }
   }))

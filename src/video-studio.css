@@ -155,8 +155,6 @@
   .video-studio .video-track-labels { width: 100px; }
   .video-studio .video-track-labels>div { padding: 0 7px; gap: 5px; }
 }
-.video-studio .video-polish-button { background: #e4d3ac; border-color: #e4d3ac; color: #382d20; }
-.video-studio .video-polish-button:hover:not(:disabled) { background: #f2e3c4; border-color: #f2e3c4; }
 
 .video-toast { position: fixed; right: 24px; bottom: 24px; z-index: 100; display: flex; align-items: flex-start; gap: 12px; width: min(420px, calc(100vw - 32px)); padding: 16px; border: 1px solid #4b7564; border-radius: 12px; background: #233b32; color: #d1eddf; box-shadow: 0 12px 40px #0005; }
 .video-toast>svg { flex: none; margin-top: 3px; color: #a5d7bc; }
