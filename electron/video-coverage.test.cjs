@@ -15,18 +15,11 @@ test('rough cut keeps AI timing and order while covering all six sources', async
   assert.deepEqual(result.shots.map(({ sourceId, start, end }) => ({ sourceId, start, end })), shots)
 })
 
-test('five of six sources triggers AI repair, which may place the missing source first', async () => {
-  let calls = 0
-  const result = await completeRoughCutPlan({ shots: sources.slice(0, 5).map((_, i) => shot(i)) }, sources, [], async issue => {
-    calls++
-    assert.match(issue, /5.mp4/)
-    return { shots: [shot(5, 4, 8), ...sources.slice(0, 5).map((_, i) => shot(i))], reason: '从模型特写开场' }
-  })
-  assert.equal(calls, 1)
-  assert.equal(new Set(result.shots.map(item => item.sourceId)).size, 6)
-  assert.equal(result.shots[0].start, 4)
-  assert.equal(result.shots[0].end, 8)
-  assert.equal(result.reason, '从模型特写开场')
+test('partial source coverage is accepted without another model call', async () => {
+  const shots = sources.slice(0, 5).map((_, i) => shot(i))
+  const result = await completeRoughCutPlan({ shots, reason: '保留清晰片段' }, sources, [], noRepair)
+  assert.equal(result.shots.length, 5)
+  assert.equal(result.reason, '保留清晰片段')
 })
 
 test('locked shots count toward coverage and overlapping model shots are removed', async () => {
@@ -50,12 +43,12 @@ test('invalid intervals cannot stand in for source coverage; short valid footage
   assert.equal(result.shots[0].end, .3)
 })
 
-test('repair must still cover previously selected sources and cannot silently truncate over 100 shots', async () => {
-  await assert.rejects(completeRoughCutPlan({ shots: [shot(0)] }, sources, [], async () => ({ shots: [shot(5)] })), /未替换原剪辑/)
-  await assert.rejects(completeRoughCutPlan({ shots: Array.from({ length: 101 }, () => shot(0)) }, sources.slice(0, 1), [], async () => ({ shots: [] })), /遗漏素材/)
+test('unrenderable plans still fail safely after repair', async () => {
+  await assert.rejects(completeRoughCutPlan({ shots: [{ ...shot(0), sourceId: 'missing' }] }, sources, [], async () => ({ shots: [{ ...shot(0), sourceId: 'disabled' }] })), /未替换原剪辑/)
+  await assert.rejects(completeRoughCutPlan({ shots: Array.from({ length: 101 }, () => shot(0)) }, sources.slice(0, 1), [], async () => ({ shots: [] })), /未给出可用镜头/)
 })
 
-test('generation IPC repairs omissions, excludes disabled sources, and preserves saved edits on failed repair', async () => {
+test('generation IPC accepts omissions, excludes disabled sources, and preserves saved edits on invalid repair', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xhs-coverage-'))
   const originalFetch = global.fetch
   try {
@@ -76,23 +69,22 @@ test('generation IPC repairs omissions, excludes disabled sources, and preserves
       const input = JSON.parse(prompt.match(/素材：(\[[\s\S]*?\])。已锁定镜头：/)[1])
       assert.equal(input.length, 6)
       assert.ok(input.every(item => item.id !== 'disabled'))
-      const repair = prompt.includes('上一版分镜未通过校验')
-      const answer = { shots: repair && !failRepair ? [shot(5, 4, 8), ...sources.slice(0, 5).map((_, i) => shot(i))] : sources.slice(0, 5).map((_, i) => shot(i)), reason: repair ? '完整六段素材' : '遗漏测试' }
+      const answer = { shots: failRepair ? [{ ...shot(0), sourceId: 'disabled' }] : sources.slice(0, 5).map((_, i) => shot(i)), reason: '选择五段素材' }
       return { ok: true, headers: { get: () => 'application/json' }, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }) }
     }
     const result = await handlers['video:generate'](event, project.id)
     assert.equal(result.ok, true, result.error)
-    assert.equal(calls, 2)
-    assert.equal(result.project.shots.length, 6)
-    assert.equal(result.project.shots[0].sourceId, sources[5].id)
-    assert.equal(result.project.durationReason, '完整六段素材')
-    assert.equal(events.filter(item => item.kind === 'plan-shot').length, 6)
+    assert.equal(calls, 1)
+    assert.equal(result.project.shots.length, 5)
+    assert.equal(result.project.shots[0].sourceId, sources[0].id)
+    assert.equal(result.project.durationReason, '选择五段素材')
+    assert.equal(events.filter(item => item.kind === 'plan-shot').length, 5)
     const saved = await fs.readFile(file, 'utf8')
     failRepair = true
     const failed = await handlers['video:generate'](event, project.id)
     assert.equal(failed.ok, false)
     assert.match(failed.error, /未替换原剪辑/)
-    assert.equal(calls, 4)
+    assert.equal(calls, 3)
     assert.equal(await fs.readFile(file, 'utf8'), saved)
   } finally {
     global.fetch = originalFetch

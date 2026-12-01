@@ -169,14 +169,14 @@ function inferAspect(sources) {
   return portraitSeconds > landscapeSeconds ? '9:16' : '16:9'
 }
 
-// Validate before saving: a successful rough cut must cover every enabled source.
-// Retry with the model so timing and ordering remain editorial decisions.
+// Validate renderability before saving; source coverage is guided by the prompt.
+// Retry malformed plans without requiring every source to appear.
 async function completeRoughCutPlan(plan, sources, previousShots, repair) {
   const byId = new Map(sources.map(source => [source.id, source]))
   const locked = previousShots.filter(shot => shot.locked && byId.has(shot.sourceId))
   function validate(candidate) {
     if (!Array.isArray(candidate?.shots)) throw new Error('模型未给出可用分镜')
-    if (candidate.shots.length > 100) throw new Error('分镜数量超过 100 个，请精简重复镜头并保留全部素材')
+    if (candidate.shots.length > 100) throw new Error('分镜数量超过 100 个，请精简重复镜头')
     for (const shot of [...candidate.shots, ...locked]) {
       const source = byId.get(shot?.sourceId)
       if (!source) throw new Error('分镜引用了不存在或未启用的素材')
@@ -186,8 +186,7 @@ async function completeRoughCutPlan(plan, sources, previousShots, repair) {
     }
     const shots = sanitizeShots(candidate.shots, sources).filter(shot => !locked.some(item => item.sourceId === shot.sourceId && Math.min(item.end, shot.end) > Math.max(item.start, shot.start)))
     for (const shot of locked) shots.splice(Math.min(previousShots.indexOf(shot), shots.length), 0, shot)
-    const missing = sources.filter(source => !shots.some(shot => shot.sourceId === source.id))
-    if (missing.length) throw new Error(`遗漏素材：${missing.map(source => `${source.name}（${source.id}）`).join('、')}`)
+    if (!shots.length) throw new Error('模型未给出可用镜头')
     if (shots.length > 100) throw new Error('含锁定镜头的分镜数量超过 100 个')
     return { shots, reason: candidate.reason }
   }
@@ -195,7 +194,7 @@ async function completeRoughCutPlan(plan, sources, previousShots, repair) {
   catch (error) {
     const revised = await repair(error.message)
     try { return validate(revised) }
-    catch (error) { throw new Error(`粗剪未通过全素材覆盖校验：${error.message}。未替换原剪辑，请重试。`) }
+    catch (error) { throw new Error(`粗剪方案无法生成预览：${error.message}。未替换原剪辑，请重试。`) }
   }
 }
 
@@ -684,8 +683,8 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
       })
       if (planning.reason && String(planning.reason) !== lastReason) progress(event, 'planning', 0, sources.length, '正在生成分镜方案', { kind: 'planning-stream', insight: String(planning.reason).slice(0, 500) })
       const completed = await completeRoughCutPlan(planning, sources, project.shots, async (issue) => {
-        progress(event, 'planning', 0, sources.length, '正在补齐素材并重新校验分镜', { kind: 'planning-stream', insight: issue })
-        return askModel(settings, `${planningPrompt}\n上一版分镜未通过校验：${issue}。上一版：${JSON.stringify(planning)}。请修正并返回完整分镜方案（不是仅返回补充镜头），结合所有素材的画面理解重新安排截取位置、时长和顺序。必须保留全部素材覆盖。`)
+        progress(event, 'planning', 0, sources.length, '正在修正无效分镜', { kind: 'planning-stream', insight: issue })
+        return askModel(settings, `${planningPrompt}\n上一版分镜未通过校验：${issue}。上一版：${JSON.stringify(planning)}。请修正并返回完整分镜方案（不是仅返回补充镜头），结合所有素材的画面理解重新安排截取位置、时长和顺序。尽量覆盖所有素材，优先保证有效片段和自然衔接。`)
       })
       const generated = completed.shots
       delete project.polish
@@ -699,7 +698,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
         cursor += shot.end - shot.start
         return shot.caption.trim() ? [{ id: id(), type: 'text', text: shot.caption.trim(), start, end: cursor }] : []
       })
-      project.durationReason = String(completed.reason || '每段素材至少选取一个有效片段，根据画面内容规划时长与顺序').slice(0, 500)
+      project.durationReason = String(completed.reason || '根据画面内容选择有效片段并规划时长与顺序').slice(0, 500)
       project.version += 1
       project.status = 'planned'
       await save(project)
