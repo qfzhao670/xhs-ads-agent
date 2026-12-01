@@ -159,7 +159,7 @@ function sanitizeShots(shots, sources) {
     const start = clamp(shot.start, 0, source.duration - 0.2)
     const end = clamp(shot.end, start + 0.2, source.duration)
     if (end - start < 0.2 - 1e-9) throw new Error(`素材 ${source.name} 的剪辑区间过短`)
-    return { id: String(shot.id || id()), sourceId: source.id, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), cropX: clamp(shot.cropX ?? 0.5, 0, 1), cropY: clamp(shot.cropY ?? 0.5, 0, 1), sourceVolume: clamp(shot.sourceVolume ?? 1, 0, 2), caption: String(shot.caption || '').slice(0, 80), role: String(shot.role || '').slice(0, 80), reason: String(shot.reason || '').slice(0, 180), transition: TRANSITIONS.includes(shot.transition) ? shot.transition : undefined, locked: Boolean(shot.locked) }
+    return { id: String(shot.id || id()), sourceId: source.id, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), cropX: clamp(shot.cropX ?? 0.5, 0, 1), cropY: clamp(shot.cropY ?? 0.5, 0, 1), sourceVolume: clamp(shot.sourceVolume ?? 1, 0, 2), sourceMuted: typeof shot.sourceMuted === 'boolean' ? shot.sourceMuted : undefined, caption: String(shot.caption || '').slice(0, 80), role: String(shot.role || '').slice(0, 80), reason: String(shot.reason || '').slice(0, 180), transition: TRANSITIONS.includes(shot.transition) ? shot.transition : undefined, locked: Boolean(shot.locked) }
   })
 }
 
@@ -824,6 +824,7 @@ async function render(project, folder, event, progress, overlays = []) {
   const height = project.aspect === '9:16' ? (project.polish ? 1920 : 1280) : (project.polish ? 1080 : 720)
   const lines = []
   const shotKeys = []
+  const shotFiles = []
   const overlayImages = new Map(Array.isArray(overlays) ? overlays.map((item) => [item.id, item.dataUrl]) : [])
   project.shots.forEach((shot, index) => { const source = sourceMap.get(shot.sourceId); progress(event, 'rendering', 0, project.shots.length, '正在准备剪辑序列', { kind: 'plan-shot', shotIndex: index, shotTotal: project.shots.length, shot: { id: shot.id, sourceName: source?.name || '', thumbnail: source?.thumb || '', start: shot.start, end: shot.end, role: shot.role, reason: shot.reason } }) })
   for (let index = 0; index < project.shots.length; index++) {
@@ -831,29 +832,35 @@ async function render(project, folder, event, progress, overlays = []) {
     const source = sourceMap.get(shot.sourceId)
     if (!source) throw new Error('分镜引用了已丢失的素材')
     const duration = shot.end - shot.start
-    const output = path.join(temp, `${String(index).padStart(3, '0')}.mp4`)
-    progress(event, 'rendering', index, project.shots.length, `正在裁剪第 ${index + 1} 个镜头`, { kind: 'render-active', shotIndex: index, shotTotal: project.shots.length })
+    const output = path.join(temp, `shot-${renderKey(shot.id)}.mp4`)
+    shotFiles.push(output)
+
     const baseFilter = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}:(in_w-out_w)*${clamp(shot.cropX ?? 0.5, 0, 1)}:(in_h-out_h)*${clamp(shot.cropY ?? 0.5, 0, 1)},fps=30,format=yuv420p`
     const visualLook = lookFilter(project, shot, width, height)
     const frameFilter = baseFilter + (visualLook ? `,${visualLook}` : '')
     const args = ['-hide_banner', '-loglevel', 'error', '-ss', String(shot.start), '-i', source.path]
-    const useOriginal = source.hasAudio && project.audioMode === 'keep'
+    // Keep neutral source audio in the clip cache; volume edits happen after picture assembly.
+    const useOriginal = source.hasAudio
     if (!useOriginal) args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000')
     args.push('-vf', frameFilter, '-map', '0:v:0')
-    args.push('-t', String(duration), '-map', useOriginal ? '0:a:0' : '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', project.polish ? '18' : '27', '-c:a', 'aac', '-af', `volume=${clamp(shot.sourceVolume ?? 1, 0, 2)}`, '-ar', '48000', '-ac', '2', '-b:a', '128k', '-y', output)
+    args.push('-t', String(duration), '-map', useOriginal ? '0:a:0' : '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', project.polish ? '18' : '27', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '128k', '-y', output)
     const shotKey = renderKey({ revision: 1, source: await fileIdentity(source.path), args })
     shotKeys.push(shotKey)
-    const reused = await cachedRender(output, shotKey, () => command('ffmpeg', args))
+    const reused = await cachedRender(output, shotKey, (reason) => {
+      const detail = reason === 'changed-inputs' ? '素材或剪辑参数已变化' : reason === 'missing-cache' ? '首次生成或缓存已清理' : '缓存文件缺失或已变化'
+      progress(event, 'rendering', index, project.shots.length, `${detail} · 正在生成第 ${index + 1} 个镜头缓存`, { kind: 'render-active', shotIndex: index, shotTotal: project.shots.length })
+      return command('ffmpeg', args)
+    })
     lines.push(`file '${output.replace(/'/g, "'\\''")}'`)
     progress(event, 'rendering', index + 1, project.shots.length, reused ? `已复用第 ${index + 1} 个镜头` : `第 ${index + 1} 个镜头已剪好`, { kind: 'render-shot', shotIndex: index, shotTotal: project.shots.length })
   }
   const combined = path.join(temp, 'combined.mp4')
-  progress(event, 'compositing', 0, 1, '正在按分镜顺序拼接画面', { kind: 'compositing' })
   const combinedKey = renderKey({ revision: 1, shotKeys, transitions: project.shots.map((_, index) => transitionFor(project, index)) })
   await cachedRender(combined, combinedKey, async () => {
+    progress(event, 'compositing', 0, 1, '正在按分镜顺序拼接画面', { kind: 'compositing' })
     if (project.shots.some((_, index) => transitionFor(project, index) !== 'none')) {
       const args = ['-hide_banner', '-loglevel', 'error']
-      for (let index = 0; index < project.shots.length; index++) args.push('-i', path.join(temp, `${String(index).padStart(3, '0')}.mp4`))
+      for (const file of shotFiles) args.push('-i', file)
       const filters = []
       for (let index = 0; index < project.shots.length; index++) filters.push(`[${index}:v]settb=AVTB,setpts=PTS-STARTPTS[vin${index}]`)
       let elapsed = project.shots[0].end - project.shots[0].start
@@ -937,13 +944,36 @@ async function render(project, folder, event, progress, overlays = []) {
     baseVideo = visualOutput
     baseKey = visualKey
   }
+  // Rebuild only audio when source volume/mute changes. Picture and title caches
+  // deliberately exclude these controls, including when shots use crossfades.
+  const volumes = project.shots.map(shot => (shot.sourceMuted ?? (project.audioMode === 'mute')) ? 0 : clamp(shot.sourceVolume ?? 1, 0, 2))
+  let sourceAudio = null
+  const sourceAudioKey = renderKey({ revision: 1, combinedKey, volumes })
+  if (volumes.some(volume => volume !== 1)) {
+    sourceAudio = path.join(temp, 'source-audio.m4a')
+    await cachedRender(sourceAudio, sourceAudioKey, async () => {
+      progress(event, 'compositing', 0, 1, '正在更新原声音量 · 复用已生成画面', { kind: 'mixing' })
+      const args = ['-hide_banner', '-loglevel', 'error']
+      for (const file of shotFiles) args.push('-i', file)
+      const filters = volumes.map((volume, index) => `[${index}:a]asetpts=PTS-STARTPTS,volume=${volume}[src${index}]`)
+      let label = 'src0'
+      for (let index = 1; index < project.shots.length; index++) {
+        const overlap = transitionFor(project, index) === 'none' ? 0 : transitionLength(project.shots[index - 1], project.shots[index])
+        filters.push(`[${label}][src${index}]${overlap ? `acrossfade=d=${overlap}:c1=tri:c2=tri` : 'concat=n=2:v=0:a=1'}[mix${index}]`)
+        label = `mix${index}`
+      }
+      args.push('-filter_complex', filters.join(';'), '-map', `[${label}]`, '-c:a', 'aac', '-b:a', '160k', '-t', String(total), '-y', sourceAudio)
+      await command('ffmpeg', args)
+    })
+  }
   const audioDependencies = await Promise.all(audio.map(async item => ({ ...item, file: await fileIdentity(item.path) })))
-  await cachedRender(pending, { revision: 2, baseKey, audio: audioDependencies }, async () => {
+  await cachedRender(pending, { revision: 3, baseKey, sourceAudioKey, audio: audioDependencies }, async () => {
     if (audio.length) {
       const args = ['-hide_banner', '-loglevel', 'error', '-i', baseVideo]
+      if (sourceAudio) args.push('-i', sourceAudio)
       const filters = []
-      let inputIndex = 1
-      const audioLabels = ['[0:a]']
+      let inputIndex = sourceAudio ? 2 : 1
+      const audioLabels = [sourceAudio ? '[1:a]' : '[0:a]']
       for (let index = 0; index < audio.length; index++) {
         const item = audio[index]
         await fs.access(item.path)
@@ -958,8 +988,11 @@ async function render(project, folder, event, progress, overlays = []) {
       args.push('-filter_complex', filters.join(';'), '-map', '0:v:0', '-map', '[aout]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-t', String(total), '-y', pending)
       progress(event, 'compositing', 0, 1, '正在更新配乐混音', { kind: 'mixing' })
       await command('ffmpeg', args)
+    } else if (sourceAudio) {
+      await command('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', baseVideo, '-i', sourceAudio, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-t', String(total), '-movflags', '+faststart', '-y', pending])
     } else await fs.copyFile(baseVideo, pending)
   })
+  progress(event, 'compositing', 0, 1, '正在保存更新后的预览', { kind: 'mixing' })
   // Keep the cached composite for subsequent edits; replace preview atomically.
   const nextPreview = path.join(folder, 'preview-next.mp4')
   await fs.copyFile(pending, nextPreview)
@@ -968,6 +1001,11 @@ async function render(project, folder, event, progress, overlays = []) {
   project.status = 'ready'
   project.updatedAt = new Date().toISOString()
   await writeJson(path.join(folder, 'project.json'), project)
+  const retainedShots = new Set(shotFiles.map(file => path.basename(file)))
+  for (const file of await fs.readdir(temp).catch(() => [])) {
+    const clip = file.replace(/\.cache\.json$/, '')
+    if (/^(?:shot-[a-f0-9]{64}|[0-9]{3})\.mp4$/.test(clip) && !retainedShots.has(clip)) await fs.rm(path.join(temp, file), { force: true }).catch(() => {})
+  }
   progress(event, 'done', 1, 1, project.polish ? '精修预览已完成' : '粗剪预览已完成')
   return project
 }

@@ -10,12 +10,19 @@ async function fileIdentity(file) {
 async function cachedRender(output, dependencies, build) {
   const key = renderKey(dependencies)
   const manifest = `${output}.cache.json`
+  let reason = 'missing-cache'
   try {
     const previous = JSON.parse(await fs.readFile(manifest, 'utf8'))
-    if (previous.key === key && JSON.stringify(previous.file) === JSON.stringify(await fileIdentity(output))) return true
+    if (previous.key !== key) reason = 'changed-inputs'
+    else {
+      reason = 'missing-output'
+      const current = await fileIdentity(output)
+      if (JSON.stringify(previous.file) === JSON.stringify(current)) return true
+      reason = 'changed-output'
+    }
   } catch { /* Missing or incomplete cache: regenerate this stage. */ }
   await fs.rm(manifest, { force: true })
-  await build()
+  await build(reason)
   await fs.writeFile(manifest, JSON.stringify({ key, file: await fileIdentity(output) }))
   return false
 }

@@ -200,7 +200,9 @@
 .video-ruler span{position:absolute;top:12px;padding-left:4px;border-left:1px solid #71829a;color:#9caec4;font-size:10px}
 .video-lane{position:relative;height:52px;border-bottom:1px solid #2b3848}
 .video-lane.visual{background:#1a2839}
-.video-lane.source-audio.muted{opacity:.38}
+.video-clip.source-audio.muted{opacity:.45}
+.video-clip.source-audio span{display:flex;align-items:center;gap:4px}
+.video-clip.source-audio span svg{flex:none}
 .video-clip{position:absolute;top:6px;display:flex;align-items:center;gap:5px;height:39px;min-width:24px;overflow:hidden;padding:0 7px;border:1px solid transparent;border-radius:5px;color:#fff;text-align:left;white-space:nowrap}
 .video-clip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;font-weight:650}
 .video-clip.selected{outline:2px solid #fff;outline-offset:1px;z-index:2}

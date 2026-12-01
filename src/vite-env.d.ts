@@ -87,7 +87,7 @@ interface Window {
 type AssetKind = 'keywords' | 'references' | 'rules'
 type VideoSource = { id: string; hash?: string; path: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; enabled: boolean; mustInclude?: boolean; summary: string; thumb: string; cached?: boolean; frameInsights?: VideoFrameInsight[]; frames: Array<{ at: number; file: string }> }
 type VideoTransition = 'none' | 'fade' | 'wipeleft' | 'slideup' | 'wiperight' | 'circleopen'
-type VideoShot = { id: string; sourceId: string; start: number; end: number; cropX?: number; cropY?: number; sourceVolume?: number; transition?: VideoTransition; caption: string; role: string; reason: string; locked: boolean }
+type VideoShot = { id: string; sourceId: string; start: number; end: number; cropX?: number; cropY?: number; sourceVolume?: number; sourceMuted?: boolean; transition?: VideoTransition; caption: string; role: string; reason: string; locked: boolean }
 type VideoTitleStyle = 'kinetic' | 'pop' | 'ink' | 'neon' | 'cinema'
 type VideoVisualOverlay = { lines?: string[]; variant?: 'label' | 'outro'; id: string; type: 'text' | 'title'; text: string; start: number; end: number; subtitle?: string; style?: VideoTitleStyle; position?: 'top' | 'center' | 'bottom'; accent?: string }
 type VideoAudioClip = { id: string; path: string; name: string; start: number; trimStart: number; duration: number; volume: number }

@@ -4,6 +4,7 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { renderKey } = require('./video-render-cache.cjs')
 const { registerVideoHandlers } = require('./video-workflow.cjs')
 
 function media(command, args) {
@@ -133,10 +134,68 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
 
     // Audio-only edits reuse all cuts and the assembled video.
     const parts = path.join(root, '宣传视频', second.id, 'render-parts')
-    const cutFiles = ['000.mp4', '001.mp4', '002.mp4', 'combined.mp4', 'visual-composite.mp4'].map(name => path.join(parts, name))
+    const cutFiles = [...rendered.shots.map(shot => `shot-${renderKey(shot.id)}.mp4`), 'combined.mp4', 'visual-composite.mp4'].map(name => path.join(parts, name))
     const stamps = await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs))
     await call('video:save', second.id, { audioClips: rendered.audioClips.map(clip => ({ ...clip, volume: .2 })) })
     await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])
+    assert.deepEqual(await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs)), stamps)
+    // Source volume edits preserve the encoded video, including its text overlay.
+    const renderPreview = () => call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])
+    const videoHash = () => media('ffmpeg', ['-v', 'error', '-i', preview, '-map', '0:v:0', '-c', 'copy', '-f', 'hash', '-'])
+    const rms = (start = 0, duration = 10) => {
+      const decoded = spawnSync('ffmpeg', ['-v', 'error', '-ss', String(start), '-i', preview, '-t', String(duration), '-map', '0:a:0', '-f', 'f32le', '-ac', '1', '-'], { maxBuffer: 8_000_000 })
+      assert.equal(decoded.status, 0)
+      let sum = 0
+      for (let offset = 0; offset < decoded.stdout.length; offset += 4) sum += decoded.stdout.readFloatLE(offset) ** 2
+      return Math.sqrt(sum / (decoded.stdout.length / 4))
+    }
+    await call('video:save', second.id, { audioClips: [] })
+    await renderPreview()
+    const originalHash = videoHash(), originalRms = rms()
+    await call('video:save', second.id, { shots: rendered.shots.map(shot => ({ ...shot, sourceVolume: .25 })) })
+    await renderPreview()
+    assert.equal(videoHash(), originalHash)
+    assert.ok(rms() / originalRms > .22 && rms() / originalRms < .28, 'source volume must actually change')
+    assert.deepEqual(await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs)), stamps)
+    // Muting one clip preserves its volume and leaves the other source clips audible.
+    const perClip = rendered.shots.map((shot, index) => ({ ...shot, sourceVolume: .25, sourceMuted: index === 0 }))
+    await call('video:save', second.id, { shots: perClip })
+    const reopened = (await call('video:get', second.id)).project
+    assert.equal(reopened.shots[0].sourceMuted, true)
+    assert.equal(reopened.shots[1].sourceMuted, false)
+    assert.equal(reopened.shots[0].sourceVolume, .25)
+    const beforeMuteRender = events.length
+    await renderPreview()
+    const muteEvents = events.slice(beforeMuteRender)
+    assert.ok(!muteEvents.some(item => item.kind === 'render-active'), 'mute-only edits must never trigger picture rendering')
+    assert.equal(muteEvents.filter(item => item.kind === 'render-shot' && item.label.includes('已复用')).length, rendered.shots.length)
+    assert.ok(muteEvents.some(item => item.label.includes('正在更新原声音量')))
+    assert.equal(videoHash(), originalHash)
+    assert.ok(rms(.2, .4) < .00001, 'only the first clip is silent')
+    assert.ok(rms(1.4, .3) > .001, 'the second clip remains audible')
+    // Legacy globally muted projects can enable a single clip without enabling others.
+    await call('video:save', second.id, { audioMode: 'mute', shots: rendered.shots.map((shot, index) => ({ ...shot, sourceVolume: .25, ...(index === 1 ? { sourceMuted: false } : {}) })) })
+    await renderPreview()
+    assert.ok(rms(.2, .4) < .00001)
+    assert.ok(rms(1.4, .3) > .001)
+    // Unmute restores the saved level, without touching neighboring clips.
+    await call('video:save', second.id, { audioMode: 'keep', shots: perClip.map(shot => ({ ...shot, sourceMuted: false })) })
+    await renderPreview()
+    assert.ok(rms(.2, .4) > .001)
+    assert.ok(rms() / originalRms > .22 && rms() / originalRms < .28)
+    assert.deepEqual(await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs)), stamps)
+    // Reset to legacy controls for the existing global-mute compatibility checks.
+    await call('video:save', second.id, { shots: rendered.shots })
+    await call('video:save', second.id, { audioMode: 'mute' })
+    await renderPreview()
+    assert.equal(videoHash(), originalHash)
+    assert.ok(rms() < .00001, 'muted source must be silent')
+    await call('video:save', second.id, { audioClips: rendered.audioClips })
+    await renderPreview()
+    assert.equal(videoHash(), originalHash)
+    assert.ok(rms() > .001, 'source mute must not mute background music')
+    await call('video:save', second.id, { audioMode: 'keep', shots: rendered.shots })
+    await renderPreview()
     assert.deepEqual(await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs)), stamps)
     // Changing one crop only invalidates that shot and downstream composites.
     await call('video:save', second.id, { shots: rendered.shots.map((shot, index) => index === 1 ? { ...shot, cropX: .2 } : shot) })
@@ -145,12 +204,22 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     assert.equal(changed[0], stamps[0]); assert.equal(changed[2], stamps[2])
     assert.notEqual(changed[1], stamps[1]); assert.notEqual(changed[3], stamps[3])
 
+    // Reordering retains all per-shot caches, then rebuilds only the assembly.
+    const cropped = (await call('video:get', second.id)).project
+    await call('video:save', second.id, { shots: [...cropped.shots].reverse() })
+    await renderPreview()
+    const reordered = await Promise.all(cutFiles.map(async file => (await fs.stat(file)).mtimeMs))
+    assert.deepEqual(reordered.slice(0, 3), changed.slice(0, 3))
+    assert.notEqual(reordered[3], changed[3])
+    await call('video:save', second.id, { shots: cropped.shots })
+    await renderPreview()
+
     await fs.cp(path.join(root, '宣传视频'), path.join(otherRoot, '宣传视频'), { recursive: true })
     selectedRoot = otherRoot
     const moved = (await call('video:get', second.id)).project
     assert.ok(moved.sources[0].path.startsWith(path.join(otherRoot, '宣传视频', '素材库')))
     assert.ok(moved.audioClips[0].path.startsWith(path.join(otherRoot, '宣传视频', second.id, 'audio')))
-    const customized = (await call('video:save', second.id, { shots: moved.shots.map((shot, index) => ({ ...shot, transition: index === 1 ? 'none' : index === 2 ? 'circleopen' : undefined })) })).project
+    const customized = (await call('video:save', second.id, { shots: moved.shots.map((shot, index) => ({ ...shot, sourceVolume: .5, transition: index === 1 ? 'none' : index === 2 ? 'circleopen' : undefined })) })).project
     assert.equal(customized.shots[1].transition, 'none')
     assert.equal(customized.shots[2].transition, 'circleopen')
     await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])
