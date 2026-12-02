@@ -7,7 +7,7 @@
 
   **A local-first, fact-driven desktop workspace for producing RedNote content**
 
-  Manage the complete content workflow—from source materials, fact verification, and micro-topic strategy to copy review, image generation, and final archiving—with a traceable process.
+  Manage the complete content workflow—from source materials, fact verification, and micro-topic strategy to copy review, image generation, final archiving, and AI video editing—with a traceable process.
 
   [![Version](https://img.shields.io/badge/version-2.2.0-2563eb?style=flat-square)](./package.json)
   [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
@@ -15,7 +15,7 @@
   [![Windows build](https://img.shields.io/badge/Windows-build-0078d4?style=flat-square&logo=windows&logoColor=white)](./.github/workflows/build-windows.yml)
   ![Local first](https://img.shields.io/badge/data-local--first-16a34a?style=flat-square)
 
-  [Highlights](#highlights) • [Product Tour](#product-tour) • [Quick Start](#quick-start) • [Workflow](#workflow) • [Development](#development-and-packaging)
+  [Highlights](#highlights) • [Product Tour](#product-tour) • [AI Video Editing](#ai-video-editing) • [Quick Start](#quick-start) • [Workflow](#workflow) • [Development](#development-and-packaging)
 </div>
 
 <br />
@@ -47,6 +47,7 @@ Rednote Copy Workshop turns content production into a reusable local project:
 | Human-in-the-loop review | Edit directly on the canvas or request a revision in natural language; every version is retained. |
 | Reusable content assets | Maintain keywords, compliance rules, and high-performing reference posts manually or through Excel import and export. |
 | Reference-driven visuals | Tag strong visual samples, select references for every page, and generate traceable 3:4 RedNote image sets with version history. |
+| AI video editing | Turn footage into an automatic rough cut, adjust the timeline and audio, apply AI visual polish, and export an MP4. |
 | Local project storage | Keep business materials, JSON assets, Markdown drafts, and images in a folder you control. |
 
 ## Product tour
@@ -79,6 +80,28 @@ The image workspace plans 4–6 vertical 3:4 pages and matches reference samples
 > [!NOTE]
 > All images above are real product screenshots. They were only cropped, resized, and compressed as WebP files.
 
+## AI video editing
+
+Open **宣传视频** (Promotional Video) to upload footage and let AI analyze the visuals, select useful segments, and arrange a first cut. No production brief is required, and this workflow can be used independently of copy and image generation.
+
+```text
+Upload footage → Confirm materials → Analyze frames → Generate rough cut and preview
+               → Adjust timeline / Add music → Apply AI polish (optional) → Export MP4
+```
+
+| Stage | Capabilities |
+| --- | --- |
+| Import and analysis | Accept MP4, MOV, M4V, WebM, and MKV files; extract frames and analyze visible scenes, actions, image quality, and suggested usage. Analysis records remain available for review. |
+| Automatic rough cut | Organize an opening, body, and ending; select a useful segment from each source and provide shot-selection reasons. Duration follows the available content. |
+| Timeline editing | Trim, reorder, or remove shots, with separate tracks for video, additional text, original audio, and music. Switch between 16:9 landscape and 9:16 portrait. |
+| Audio and music | Adjust or mute original audio per shot. Import music, trim and position it, loop it, add fades, and lower its volume during shots that retain original audio. |
+| AI visual polish | Design animated titles, theme text, transitions, camera motion, and subtle color adjustments, then render a 1080p result. Title text and styles remain editable. |
+| Local projects and export | Save projects, footage, and analysis caches; reuse existing analysis when importing the same footage again. Preview the result and export an MP4, with frame extraction, editing, and compositing performed locally. |
+
+Choose or open a business project, enter **宣传视频**, upload footage, and start editing. After the rough cut, export directly or adjust the timeline and click **应用修改** (Apply Changes) to refresh the preview before using **AI 一键精修** (AI Polish). The app shows progress during analysis, shot planning, and rendering.
+
+Video editing requires **FFmpeg, including ffprobe**, installed locally. Automatic rough cuts use the configured text model, image-capable vision model, and API key; AI polish uses the vision model to analyze footage and plan visual effects.
+
 ## Quick start
 
 ### Requirements
@@ -86,6 +109,7 @@ The image workspace plans 4–6 vertical 3:4 pages and matches reference samples
 - Node.js 22 or later
 - npm
 - macOS, Windows, or Linux
+- For video editing, install FFmpeg and make sure `ffmpeg` and `ffprobe` are available in your terminal. On macOS, the app also checks common Homebrew installation paths.
 
 ### Run locally
 
@@ -101,9 +125,10 @@ After the app starts:
 1. Open **Settings** and enter the API endpoint, API key, copywriting model, and vision model.
 2. Choose an empty folder to create a project, or open an initialized project folder.
 3. Import the business source materials and follow the eight on-screen steps to complete the first generation.
+4. To create a video, open **宣传视频**, upload footage, review or polish the automatic rough cut, and export an MP4.
 
 > [!IMPORTANT]
-> Project data is stored locally. When you invoke a copywriting, OCR, or image model, however, the text or images required for that task are sent to the model provider you configured. Choose an endpoint appropriate for the sensitivity of your data.
+> Project data is stored locally. When you invoke a copywriting, OCR, vision, or image model, the text or images required for that task are sent to the model provider you configured. AI video analysis and polish also send extracted frames and related text; video editing and compositing run locally. Choose an endpoint appropriate for the sensitivity of your data.
 
 ### Model configuration
 
@@ -113,6 +138,7 @@ After the app starts:
 | PDF / image extraction | A vision-capable model; PDF extraction also requires file-input support from the configured endpoint. |
 | Reference image tagging | A vision model with image-understanding support. |
 | Image-set generation (optional) | An image-to-image model; built-in configuration supports Alibaba Cloud Model Studio Qwen Image and an OpenAI-compatible protocol. |
+| AI video editing and polish (optional) | Reuse the text and vision model settings with Chat Completions-compatible endpoints and structured JSON output; the vision model must support image input. |
 
 API keys are stored only in the application's local data directory and are not written to a business project folder.
 
@@ -146,7 +172,10 @@ your-project/
 │   ├── 合规性准则.json        # Compliance rules
 │   ├── 小红书图片参考库.json  # Visual reference index
 │   └── 终稿内容库.json        # Final content library
-└── 生成结果/                  # Facts, strategies, versions, images, and history
+├── 生成结果/                  # Facts, strategies, versions, images, and history
+└── 宣传视频/                  # Video workspace
+    ├── 素材库/               # Footage, extracted frames, and AI analysis caches
+    └── <video-project-id>/   # Project settings, previews, and render files
 ```
 
 These files can be backed up, synchronized, or added to your own version-control workflow.
@@ -171,6 +200,7 @@ These files can be backed up, synchronized, or added to your own version-control
 - Local JSON, Markdown, and image files
 - OpenAI-compatible copywriting and vision model endpoints
 - DashScope / OpenAI-compatible image generation endpoints
+- FFmpeg / ffprobe for local video processing and audio mixing
 
 The Windows installer can be built manually in GitHub Actions or published automatically to GitHub Releases when a `v*` tag is pushed. See the [command-line packaging guide](./docs/命令行打包说明.md) for the complete procedure.
 
