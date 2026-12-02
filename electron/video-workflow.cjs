@@ -9,6 +9,8 @@ const { themes, normalizeStyle, lookFilter, transitionAccents } = require('./vid
 const { renderCompositionFrames } = require('./video-title.cjs')
 const { renderKey, fileIdentity, cachedRender } = require('./video-render-cache.cjs')
 
+const { sanitizeAudio, audibleRanges, musicFilter } = require('./video-audio.cjs')
+
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv'])
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number(n) || 0))
 const id = () => crypto.randomUUID()
@@ -233,15 +235,6 @@ function sanitizeVisuals(items, duration) {
   })
 }
 
-function sanitizeAudio(items, duration) {
-  if (!Array.isArray(items)) throw new Error('音频轨道格式错误')
-  return items.slice(0, 30).map((item) => ({
-    id: String(item.id || id()), path: String(item.path || ''), name: String(item.name || path.basename(String(item.path || ''))),
-    start: clamp(item.start, 0, duration), trimStart: Math.max(0, Number(item.trimStart) || 0),
-    duration: clamp(item.duration, 0.2, duration), volume: clamp(item.volume ?? 0.25, 0, 1),
-  })).filter((item) => item.path && item.start < duration - 0.19 && item.duration > 0.19)
-}
-
 function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings }) {
   async function previewVideoFile(file) {
     const name = path.basename(file)
@@ -346,7 +339,7 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     return { projects: projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }
   }))
   ipcMain.handle('video:create', () => withErrors(async () => {
-    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'keep', motionTransitions: true, sources: [], shots: [], visualOverlays: [], audioClips: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
+    const project = { id: id(), name: `宣传视频 ${new Date().toLocaleDateString('zh-CN')}`, brief: '', aspect: '16:9', audioMode: 'mute', motionTransitions: true, sources: [], shots: [], visualOverlays: [], audioClips: [], status: 'new', updatedAt: new Date().toISOString(), previewVersion: 0, version: 0 }
     const file = projectPath(project.id)
     Object.defineProperty(project, '__projectFile', { value: file })
     await fs.mkdir(path.dirname(file), { recursive: true })
@@ -542,13 +535,19 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     await save(project)
     return { project }
   }))
-  ipcMain.handle('video:select-music', (_event, projectId) => withErrors(async () => {
+  ipcMain.handle('video:select-music', (_event, projectId, options = {}) => withErrors(async () => {
     if(active.has(projectId))throw new Error('视频正在处理，完成后再添加音频')
     const project = await load(projectId)
-    const selection = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: '音频', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac'] }] })
-    if (selection.canceled) return { project }
+    const previous = options.replaceId ? project.audioClips.find(clip => clip.id === options.replaceId) : null
+    if (options.replaceId && !previous) throw new Error('要替换的配乐不存在')
+    if (!previous && project.audioClips.length >= 30) throw new Error('最多添加 30 段配乐')
+    if (timelineDuration(project) < .2) throw new Error('请先完成视频剪辑，再添加配乐')
+    const selection = options.path ? { canceled: false, filePaths: [String(options.path)] } : await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: '音频', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac'] }] })
+    if (selection.canceled || !selection.filePaths.length) return { project }
     const chosen = selection.filePaths[0]
-    const raw = await command('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', chosen])
+    if (!/\.(mp3|wav|m4a|aac|flac)$/i.test(chosen)) throw new Error('请选择 MP3、WAV、M4A、AAC 或 FLAC 音频')
+    const raw = await command('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', chosen])
+    if (!JSON.parse(raw).streams?.some(stream => stream.codec_type === 'audio')) throw new Error('文件中没有可用音频')
     const musicDuration = Number(JSON.parse(raw).format?.duration)
     if (!Number.isFinite(musicDuration) || musicDuration < 0.2) throw new Error('音频文件时长无效')
     const audioId = id()
@@ -556,7 +555,8 @@ function registerVideoHandlers({ ipcMain, dialog, getProjectRoot, getSettings })
     await fs.mkdir(audioFolder, { recursive: true })
     const musicPath = path.join(audioFolder, `${audioId}${path.extname(chosen).toLowerCase()}`)
     await fs.copyFile(chosen, musicPath)
-    project.audioClips.push({ id: audioId, path: musicPath, name: path.basename(chosen), start: 0, trimStart: 0, duration: Math.min(musicDuration, timelineDuration(project)), volume: 0.25 })
+    const clip = { id: previous?.id || audioId, start: 0, trimStart: 0, duration: Math.min(musicDuration, timelineDuration(project)), volume: .25, fadeIn: .5, fadeOut: 1, loop: false, ducking: true, duckVolume: .25, ...previous, path: musicPath, name: path.basename(chosen), sourceDuration: musicDuration }
+    project.audioClips = sanitizeAudio(previous ? project.audioClips.map(item => item.id === previous.id ? clip : item) : [...project.audioClips, clip], timelineDuration(project))
     project.version += 1
     project.status = 'edited'
     await save(project)
@@ -967,7 +967,8 @@ async function render(project, folder, event, progress, overlays = []) {
     })
   }
   const audioDependencies = await Promise.all(audio.map(async item => ({ ...item, file: await fileIdentity(item.path) })))
-  await cachedRender(pending, { revision: 3, baseKey, sourceAudioKey, audio: audioDependencies }, async () => {
+  const duckRanges = audibleRanges(project, transitionFor, transitionLength)
+  await cachedRender(pending, { revision: 4, baseKey, sourceAudioKey, duckRanges, audio: audioDependencies }, async () => {
     if (audio.length) {
       const args = ['-hide_banner', '-loglevel', 'error', '-i', baseVideo]
       if (sourceAudio) args.push('-i', sourceAudio)
@@ -979,12 +980,14 @@ async function render(project, folder, event, progress, overlays = []) {
         await fs.access(item.path)
         args.push('-i', item.path)
         const next = `a${index}`
-        const available = Math.min(item.duration, Math.max(0, total - item.start))
-        filters.push(`[${inputIndex}:a]atrim=start=${item.trimStart}:duration=${available},asetpts=PTS-STARTPTS,volume=${clamp(item.volume, 0, 1)},adelay=${Math.round(item.start * 1000)}:all=1[${next}]`)
+        const metadata = JSON.parse(await command('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', item.path]))
+        const actualDuration = Number(metadata.format?.duration)
+        if (!Number.isFinite(actualDuration)) throw new Error('无法读取配乐时长')
+        filters.push(musicFilter(item, inputIndex, next, total, duckRanges, actualDuration))
         audioLabels.push(`[${next}]`)
         inputIndex += 1
       }
-      if (audio.length) filters.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=first:dropout_transition=0[aout]`)
+      if (audio.length) filters.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0:latency=1[aout]`)
       args.push('-filter_complex', filters.join(';'), '-map', '0:v:0', '-map', '[aout]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-t', String(total), '-y', pending)
       progress(event, 'compositing', 0, 1, '正在更新配乐混音', { kind: 'mixing' })
       await command('ffmpeg', args)

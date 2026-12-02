@@ -23,7 +23,7 @@ interface Window {
     deleteVideoProject(id: string): Promise<VideoResult>
     deleteVideoSource(id: string, sourceId: string): Promise<VideoResult>
     addVideoMaterials(id: string, hashes: string[]): Promise<VideoResult>
-    selectVideoMusic(id: string): Promise<VideoResult>
+    selectVideoMusic(id: string, options?: { replaceId?: string; path?: string }): Promise<VideoResult>
     saveVideoProject(id: string, changes: Partial<VideoProject>): Promise<VideoResult>
     generateVideo(id: string): Promise<VideoResult>
     renderVideo(id: string, overlays: Array<{ id: string; dataUrl: string }>): Promise<VideoResult>
@@ -90,7 +90,7 @@ type VideoTransition = 'none' | 'fade' | 'wipeleft' | 'slideup' | 'wiperight' | 
 type VideoShot = { id: string; sourceId: string; start: number; end: number; cropX?: number; cropY?: number; sourceVolume?: number; sourceMuted?: boolean; transition?: VideoTransition; caption: string; role: string; reason: string; locked: boolean }
 type VideoTitleStyle = 'kinetic' | 'pop' | 'ink' | 'neon' | 'cinema'
 type VideoVisualOverlay = { lines?: string[]; variant?: 'label' | 'outro'; id: string; type: 'text' | 'title'; text: string; start: number; end: number; subtitle?: string; style?: VideoTitleStyle; position?: 'top' | 'center' | 'bottom'; accent?: string }
-type VideoAudioClip = { id: string; path: string; name: string; start: number; trimStart: number; duration: number; volume: number }
+type VideoAudioClip = { sourceDuration?: number; fadeIn?: number; fadeOut?: number; loop?: boolean; ducking?: boolean; duckVolume?: number; id: string; path: string; name: string; start: number; trimStart: number; duration: number; volume: number }
 type VideoFrameInsight = { at: number; scene: string; action: string; quality: string; recommendation: string; scope?: 'frame' | 'segment' }
 type VideoCachedFrame = { at: number; thumbnail: string; insight: VideoFrameInsight | null }
 type VideoMaterial = { hash: string; name: string; duration: number; width: number; height: number; hasAudio: boolean; summary: string; thumb: string; frameCount: number; updatedAt: string }

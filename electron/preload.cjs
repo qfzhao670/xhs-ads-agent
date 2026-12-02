@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('workshop', {
   deleteVideoProject: (id) => ipcRenderer.invoke('video:delete', id),
   deleteVideoSource: (id, sourceId) => ipcRenderer.invoke('video:source-delete', id, sourceId),
   addVideoMaterials: (id, hashes) => ipcRenderer.invoke('video:add-library', id, hashes),
-  selectVideoMusic: (id) => ipcRenderer.invoke('video:select-music', id),
+  selectVideoMusic: (id, options) => ipcRenderer.invoke('video:select-music', id, options),
   saveVideoProject: (id, changes) => ipcRenderer.invoke('video:save', id, changes),
   generateVideo: (id) => ipcRenderer.invoke('video:generate', id),
   renderVideo: (id, overlays) => ipcRenderer.invoke('video:render', id, overlays),

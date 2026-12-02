@@ -75,6 +75,7 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
     assert.equal(planningCalls, 0)
     assert.deepEqual((await call('video:list')).projects, [])
     const first = (await call('video:create')).project
+    assert.equal(first.audioMode, 'mute')
     const staged = await call('video:import', first.id, chosen.map((file) => file.path))
     assert.equal(staged.project.sources.length, 1)
     assert.equal(visionCalls, 0)
@@ -122,6 +123,13 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
 
     selectedFile = audio
     const withAudio = (await call('video:select-music', second.id)).project
+    assert.equal(withAudio.audioClips[0].ducking, true)
+    assert.equal(withAudio.audioClips[0].sourceDuration, 3)
+    assert.equal(withAudio.audioClips[0].fadeIn, .5)
+    const replacement = (await call('video:select-music', second.id, { path: audio, replaceId: withAudio.audioClips[0].id })).project
+    assert.equal(replacement.audioClips.length, 1)
+    assert.equal(replacement.audioClips[0].id, withAudio.audioClips[0].id)
+    assert.notEqual(replacement.audioClips[0].path, withAudio.audioClips[0].path)
     assert.ok(withAudio.audioClips[0].path.startsWith(path.join(root, '宣传视频', second.id, 'audio')))
     const image = `data:image/png;base64,${(await fs.readFile(overlay)).toString('base64')}`
     const rendered = (await call('video:render', second.id, [{ id: planned.visualOverlays[0].id, dataUrl: image }])).project
@@ -150,6 +158,9 @@ test('video projects stay in the selected folder, reuse vision analysis, and ren
       return Math.sqrt(sum / (decoded.stdout.length / 4))
     }
     await call('video:save', second.id, { audioClips: [] })
+    await renderPreview()
+    assert.ok(rms() < .00001, 'new projects default to silent original audio')
+    await call('video:save', second.id, { audioMode: 'keep' })
     await renderPreview()
     const originalHash = videoHash(), originalRms = rms()
     await call('video:save', second.id, { shots: rendered.shots.map(shot => ({ ...shot, sourceVolume: .25 })) })
