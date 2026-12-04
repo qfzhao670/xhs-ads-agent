@@ -9,7 +9,8 @@ function binary(name, { platform = process.platform, resourcesPath = process.res
   }
   if (platform === 'darwin') {
     for (const prefix of ['/opt/homebrew/bin', '/usr/local/bin']) {
-      const candidate = path.join(prefix, name)
+      // These are macOS paths even when discovery is tested on Windows.
+      const candidate = path.posix.join(prefix, name)
       if (exists(candidate)) return candidate
     }
   }
