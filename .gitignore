@@ -12,6 +12,7 @@ data/*.sqlite*
 node_modules/
 dist/
 release/
+build/ffmpeg/
 build/icon.iconset/
 *.tsbuildinfo
 vite.config.js

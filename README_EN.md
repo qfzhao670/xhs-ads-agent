@@ -100,7 +100,7 @@ Upload footage → Confirm materials → Analyze frames → Generate rough cut a
 
 Choose or open a business project, enter **宣传视频**, upload footage, and start editing. After the rough cut, export directly or adjust the timeline and click **应用修改** (Apply Changes) to refresh the preview before using **AI 一键精修** (AI Polish). The app shows progress during analysis, shot planning, and rendering.
 
-Video editing requires **FFmpeg, including ffprobe**, installed locally. Automatic rough cuts use the configured text model, image-capable vision model, and API key; AI polish uses the vision model to analyze footage and plan visual effects.
+Windows installers bundle **FFmpeg, including ffprobe**. Source builds and macOS / Linux require a local installation. Automatic rough cuts use the configured text model, image-capable vision model, and API key; AI polish uses the vision model to analyze footage and plan visual effects.
 
 ## Quick start
 
@@ -109,7 +109,7 @@ Video editing requires **FFmpeg, including ffprobe**, installed locally. Automat
 - Node.js 22 or later
 - npm
 - macOS, Windows, or Linux
-- For video editing, install FFmpeg and make sure `ffmpeg` and `ffprobe` are available in your terminal. On macOS, the app also checks common Homebrew installation paths.
+- New Windows installers bundle FFmpeg. For source runs, older installers, and macOS / Linux, install FFmpeg and make sure `ffmpeg` and `ffprobe` are available in your terminal. On macOS, the app also checks common Homebrew installation paths.
 
 ### Run locally
 

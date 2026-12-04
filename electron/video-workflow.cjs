@@ -4,6 +4,7 @@ const fs = require('node:fs/promises')
 const fsSync = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const { binary } = require('./media-binary.cjs')
 const { normalizePlan, applyPlan, migrateTitleTrack, syncTitleMetadata } = require('./video-polish.cjs')
 const { themes, normalizeStyle, lookFilter, transitionAccents } = require('./video-look.cjs')
 const { renderCompositionFrames } = require('./video-title.cjs')
@@ -15,13 +16,6 @@ const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv'])
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number(n) || 0))
 const id = () => crypto.randomUUID()
 
-function binary(name) {
-  const candidates = process.platform === 'darwin'
-    ? [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, name]
-    : [name]
-  return candidates.find((candidate) => candidate === name || fsSync.existsSync(candidate)) || name
-}
-
 function command(name, args, onProcess = () => {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(binary(name), args, { windowsHide: true })
@@ -30,7 +24,9 @@ function command(name, args, onProcess = () => {}) {
     let stderr = ''
     child.stdout.on('data', (chunk) => { stdout += chunk.toString() })
     child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk}`.slice(-3500) })
-    child.on('error', (error) => reject(new Error(`${name} 不可用：${error.message}`)))
+    child.on('error', (error) => reject(new Error(error.code === 'ENOENT'
+      ? `找不到 ${name}：请重新安装含 FFmpeg 的新版应用；旧版本需安装 FFmpeg（含 ffprobe）、添加 bin 目录到 PATH 后重启应用。`
+      : `${name} 不可用：${error.message}`)))
     child.on('close', (code) => code === 0 ? resolve(stdout) : reject(new Error(`${name} 执行失败：${stderr.trim() || `退出码 ${code}`}`)))
   })
 }
